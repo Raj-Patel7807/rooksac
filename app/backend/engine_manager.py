@@ -2,13 +2,28 @@ import asyncio
 import logging
 import os
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
+EVAL_MODES = ("Classical", "Neural", "Hybrid")
+
+_INFO_PATTERNS = {
+    "depth": re.compile(r"\bdepth (\d+)"),
+    "nodes": re.compile(r"\bnodes (\d+)"),
+    "nps": re.compile(r"\bnps (\d+)"),
+}
+_SCORE_PATTERN = re.compile(r"\bscore (cp|mate) (-?\d+)")
+# Strong references to background tasks that reap killed engine processes.
+_reapers: Set["asyncio.Task[int]"] = set()
+
 
 class UciEngineProcess:
-    """Manages an isolated UCI engine process via stdio with timeouts and safety checks."""
+    """One UCI engine process driven over stdio. Callers serialize access with ``lock``.
+
+    The engine's stderr is discarded: it carries diagnostics only, and an undrained
+    pipe would eventually block the engine.
+    """
 
     def __init__(
         self,
@@ -27,204 +42,188 @@ class UciEngineProcess:
         self.hash_mb = hash_mb
 
         self.process: Optional[asyncio.subprocess.Process] = None
-        self._lock = asyncio.Lock()
+        self.lock = asyncio.Lock()
         self._ready = False
+        self.eof = False
         self.model_loaded = False
         self.fallback_active = False
         self.model_details: Dict[str, Any] = {}
 
-    async def start(self) -> bool:
+    async def start(self, handshake_timeout: float = 5.0) -> bool:
         if not os.path.exists(self.binary_path):
             return False
 
-        # Direct argument array execution; strictly avoids shell=True
+        self.eof = False
+        # Argument list without a shell; nothing client-supplied reaches the command line.
         try:
             self.process = await asyncio.create_subprocess_exec(
                 self.binary_path,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
             )
         except OSError as exc:
-            logger.error("Failed to launch engine binary: %s", exc)
+            logger.error("engine launch failed: %s", exc)
             return False
 
-        # 1. Initialize UCI handshake
-        await self.send_command("uci")
-        while True:
-            line = await self.read_line(timeout=5.0)
-            if line is None or line.strip() == "uciok":
-                break
+        if not await self._read_until("uciok", handshake_timeout, command="uci"):
+            self.kill()
+            return False
 
-        # 2. Configure Hash
         await self.send_command(f"setoption name Hash value {self.hash_mb}")
-
-        # 3. Configure ModelPath first if provided
+        # ModelPath is set before EvalMode so the mode change finds the model loaded.
         if self.model_path and os.path.exists(self.model_path):
             await self.send_command(f"setoption name ModelPath value {os.path.abspath(self.model_path)}")
-
-        # 4. Configure EvalMode (Classical, Neural, Hybrid)
         await self.send_command(f"setoption name EvalMode value {self.eval_mode}")
-
-        # 5. Configure UsePolicy and NeuralWeight
         await self.send_command(f"setoption name UsePolicy value {'true' if self.use_policy else 'false'}")
         await self.send_command(f"setoption name NeuralWeight value {self.neural_weight}")
 
-        # 6. Check readiness and parse model diagnostic output
-        await self.send_command("isready")
         self.model_loaded = False
         self.fallback_active = False
+        self.model_details = {}
+        await self.send_command("isready")
+        deadline = asyncio.get_running_loop().time() + handshake_timeout
         while True:
-            line = await self.read_line(timeout=5.0)
+            line = await self.read_line(deadline - asyncio.get_running_loop().time())
             if line is None:
-                break
-            line_str = line.strip()
-            if "model loaded:" in line_str or "loaded model" in line_str:
+                self.kill()
+                return False
+            if "model loaded:" in line or "loaded model" in line:
                 self.model_loaded = True
-                self.model_details["raw"] = line_str
-            elif "model fallback active:" in line_str or "fallback active" in line_str:
+                self.model_details["raw"] = line
+            elif "fallback active" in line or "no valid model" in line:
                 self.fallback_active = True
-            elif line_str == "readyok":
+            elif line == "readyok":
                 break
 
-        # In strict Neural mode, if model didn't load, mark engine unready
-        if self.eval_mode.lower() == "neural" and not self.model_loaded:
-            self._ready = False
+        # Neural mode without a model is not a usable engine: report it as not ready.
+        if self.eval_mode == "Neural" and not self.model_loaded:
+            self.kill()
             return False
 
         self._ready = True
         return True
 
     def is_alive(self) -> bool:
-        """Returns True if the process is running and ready."""
         return self._ready and self.process is not None and self.process.returncode is None
 
-    async def send_command(self, cmd: str):
+    async def send_command(self, cmd: str) -> None:
         if self.process and self.process.stdin:
             self.process.stdin.write(f"{cmd}\n".encode())
             await self.process.stdin.drain()
 
     async def read_line(self, timeout: float = 5.0) -> Optional[str]:
-        if not self.process or not self.process.stdout:
+        """Returns the next stdout line, or None on timeout or end of stream."""
+        if not self.process or not self.process.stdout or timeout <= 0:
             return None
         try:
-            line = await asyncio.wait_for(self.process.stdout.readline(), timeout=timeout)
-            return line.decode().strip()
+            raw = await asyncio.wait_for(self.process.stdout.readline(), timeout=timeout)
         except asyncio.TimeoutError:
             return None
+        if not raw:  # EOF: the engine exited.
+            self.eof = True
+            return None
+        return raw.decode(errors="replace").strip()
 
-    async def drain_until_bestmove_or_terminate(self, drain_timeout: float = 1.0):
-        """
-        After sending 'stop', drains lines until 'bestmove' is received to prevent
-        residual UCI output from poisoning the next command. If bestmove does not appear
-        within drain_timeout, terminates and restarts the process.
-        """
-        try:
-            start_t = asyncio.get_event_loop().time()
-            while asyncio.get_event_loop().time() - start_t < drain_timeout:
-                line = await self.read_line(timeout=0.2)
-                if line and line.startswith("bestmove"):
-                    return
-        except Exception:
-            pass
-
-        # If still not drained cleanly, force restart process
-        await self.close()
-        await self.start()
+    async def _read_until(self, token: str, timeout: float, command: str) -> bool:
+        await self.send_command(command)
+        deadline = asyncio.get_running_loop().time() + timeout
+        while True:
+            line = await self.read_line(deadline - asyncio.get_running_loop().time())
+            if line is None:
+                return False
+            if line == token:
+                return True
 
     async def analyze_position(
         self, fen: str, depth: int = 8, movetime_ms: Optional[int] = None, timeout: float = 10.0
     ) -> Dict[str, Any]:
-        async with self._lock:
-            if not self.is_alive():
-                started = await self.start()
-                if not started:
-                    return {"error": "Engine binary not available or failed to start with requested model"}
+        """Runs one search. Callers must hold ``lock`` and pass an already validated FEN.
 
-            # Reset engine state before analysis
-            await self.send_command("ucinewgame")
+        If the caller is cancelled mid-search the process is killed, so no search output
+        can leak into the next job that uses this worker.
+        """
+        try:
+            return await self._analyze(fen, depth, movetime_ms, timeout)
+        except BaseException:
+            self.kill()
+            raise
 
-            await self.send_command(f"position fen {fen}")
-            if movetime_ms:
-                await self.send_command(f"go movetime {movetime_ms}")
-            else:
-                await self.send_command(f"go depth {depth}")
+    async def _analyze(self, fen: str, depth: int, movetime_ms: Optional[int], timeout: float) -> Dict[str, Any]:
+        await self.send_command("ucinewgame")
+        await self.send_command(f"position fen {fen}")
+        await self.send_command(f"go movetime {movetime_ms}" if movetime_ms else f"go depth {depth}")
 
-            best_move = None
-            nodes = None
-            nps = None
-            score_cp = None
-            depth_reached = None
+        result: Dict[str, Any] = {"fen": fen, "best_move": None, "depth": None, "nodes": None,
+                                  "nps": None, "score_cp": None, "score_mate": None}
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        stopped = False
+        while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0 and not stopped:
+                # Ask for the best move so far, then allow one second for it to arrive.
+                await self.send_command("stop")
+                stopped = True
+                deadline = loop.time() + 1.0
+                continue
+            line = await self.read_line(remaining)
+            if line is None:
+                if stopped or self.eof:
+                    self.kill()
+                    return {"error": "Search timed out before receiving bestmove", "timeout": True}
+                continue
 
-            timed_out = False
-            start_time = asyncio.get_event_loop().time()
-            while True:
-                elapsed = asyncio.get_event_loop().time() - start_time
-                if elapsed > timeout:
-                    timed_out = True
-                    await self.send_command("stop")
-                    await self.drain_until_bestmove_or_terminate()
-                    break
+            if line.startswith("info"):
+                for key, pattern in _INFO_PATTERNS.items():
+                    match = pattern.search(line)
+                    if match:
+                        result[key] = int(match.group(1))
+                score = _SCORE_PATTERN.search(line)
+                if score:
+                    kind, value = score.group(1), int(score.group(2))
+                    result["score_cp"] = value if kind == "cp" else None
+                    result["score_mate"] = value if kind == "mate" else None
+            elif line.startswith("bestmove"):
+                tokens = line.split()
+                result["best_move"] = tokens[1] if len(tokens) >= 2 else None
+                return result
 
-                line = await self.read_line(timeout=timeout)
-                if line is None:
-                    # EOF or read timeout on dead process
-                    timed_out = True
-                    await self.close()
-                    break
-
-                if line.startswith("info"):
-                    depth_m = re.search(r"depth (\d+)", line)
-                    if depth_m:
-                        depth_reached = int(depth_m.group(1))
-
-                    score_m = re.search(r"score cp (-?\d+)", line)
-                    if score_m:
-                        score_cp = int(score_m.group(1))
-
-                    nodes_m = re.search(r"nodes (\d+)", line)
-                    if nodes_m:
-                        nodes = int(nodes_m.group(1))
-
-                    nps_m = re.search(r"nps (\d+)", line)
-                    if nps_m:
-                        nps = int(nps_m.group(1))
-
-                elif line.startswith("bestmove"):
-                    tokens = line.split()
-                    if len(tokens) >= 2:
-                        best_move = tokens[1]
-                    break
-
-            if timed_out and not best_move:
-                return {"error": "Search timed out before receiving bestmove", "timeout": True}
-
-            return {
-                "fen": fen,
-                "best_move": best_move,
-                "depth": depth_reached,
-                "nodes": nodes,
-                "nps": nps,
-                "score_cp": score_cp,
-            }
-
-    async def close(self):
+    def kill(self) -> None:
+        """Terminates the process immediately; the pool starts a fresh one on next use."""
         self._ready = False
-        if self.process:
-            try:
-                await self.send_command("quit")
-                await asyncio.wait_for(self.process.wait(), timeout=2.0)
-            except Exception:
-                try:
-                    self.process.kill()
-                except OSError:
-                    pass
-            finally:
-                self.process = None
+        process, self.process = self.process, None
+        if process is None or process.returncode is not None:
+            return
+        try:
+            process.kill()
+        except (OSError, ProcessLookupError):
+            return
+        # Reap in the background so the pipes are closed and no zombie is left.
+        try:
+            reaper = asyncio.get_running_loop().create_task(process.wait())
+        except RuntimeError:  # no running loop
+            return
+        _reapers.add(reaper)
+        reaper.add_done_callback(_reapers.discard)
+
+    async def close(self) -> None:
+        self._ready = False
+        if self.process is None:
+            return
+        try:
+            await self.send_command("quit")
+            await asyncio.wait_for(self.process.wait(), timeout=2.0)
+        except Exception:  # noqa: BLE001 - any failure falls through to kill()
+            pass
+        self.kill()
 
 
 class BoundedEnginePool:
-    """Bounded worker pool with persistent per-worker engine processes and bounded request queue."""
+    """Fixed number of persistent engine processes behind a bounded wait queue.
+
+    Each job holds one worker exclusively, and every analysis starts with ``ucinewgame``.
+    """
 
     def __init__(
         self,
@@ -237,9 +236,11 @@ class BoundedEnginePool:
         neural_weight: int = 50,
         hash_mb: int = 64,
     ):
+        if eval_mode not in EVAL_MODES:
+            raise ValueError(f"eval_mode must be one of {EVAL_MODES}, got {eval_mode!r}")
         self.binary_path = binary_path
         self.max_workers = max(1, max_workers)
-        self.max_queue_size = max_queue_size
+        self.max_queue_size = max(0, max_queue_size)
         self.eval_mode = eval_mode
         self.model_path = model_path
         self.use_policy = use_policy
@@ -253,8 +254,8 @@ class BoundedEnginePool:
         self._initialised = False
         self._init_lock = asyncio.Lock()
 
-    async def _ensure_initialised(self):
-        """Lazily initialize the worker index queue on first use (event-loop safe)."""
+    async def _ensure_initialised(self) -> None:
+        """Lazily creates the slot queue on first use, inside the running event loop."""
         if self._initialised:
             return
         async with self._init_lock:
@@ -262,91 +263,88 @@ class BoundedEnginePool:
                 return
             self._available = asyncio.Queue(maxsize=self.max_workers)
             for i in range(self.max_workers):
-                await self._available.put(i)
+                self._available.put_nowait(i)
             self._initialised = True
 
+    async def _worker_for(self, slot: int) -> Optional[UciEngineProcess]:
+        worker = self._workers[slot]
+        if worker is not None and worker.is_alive():
+            return worker
+        if worker is not None:
+            await worker.close()
+        worker = UciEngineProcess(
+            self.binary_path,
+            eval_mode=self.eval_mode,
+            model_path=self.model_path,
+            use_policy=self.use_policy,
+            neural_weight=self.neural_weight,
+            hash_mb=self.hash_mb,
+        )
+        if not await worker.start():
+            self._workers[slot] = None
+            logger.warning("engine worker %d failed to start", slot)
+            return None
+        self._workers[slot] = worker
+        return worker
+
     async def ping_readiness(self) -> Tuple[bool, bool, bool, Dict[str, Any]]:
-        """
-        Checks real engine readiness by starting or probing a worker.
-        Returns: (engine_ready, model_ready, fallback_active, model_details)
+        """Returns (engine_ready, model_ready, fallback_active, model_details).
+
+        Uses a free worker if there is one. When every worker is busy it reports the
+        state of the running workers instead of waiting behind analysis jobs.
         """
         await self._ensure_initialised()
-        slot = await self._available.get()
         try:
-            worker = self._workers[slot]
-            if worker is None or not worker.is_alive():
-                if worker is not None:
-                    await worker.close()
-                worker = UciEngineProcess(
-                    self.binary_path,
-                    eval_mode=self.eval_mode,
-                    model_path=self.model_path,
-                    use_policy=self.use_policy,
-                    neural_weight=self.neural_weight,
-                    hash_mb=self.hash_mb,
-                )
-                started = await worker.start()
-                if not started:
-                    self._workers[slot] = None
-                    return False, False, False, {}
-                self._workers[slot] = worker
-
+            slot = self._available.get_nowait()
+        except asyncio.QueueEmpty:
+            alive = [w for w in self._workers if w is not None and w.is_alive()]
+            if not alive:
+                return False, False, False, {}
+            return True, alive[0].model_loaded, alive[0].fallback_active, alive[0].model_details
+        try:
+            worker = await self._worker_for(slot)
+            if worker is None:
+                return False, False, False, {}
             return True, worker.model_loaded, worker.fallback_active, worker.model_details
         finally:
-            await self._available.put(slot)
+            self._available.put_nowait(slot)
 
     async def execute_analysis(
         self, fen: str, depth: int, movetime_ms: Optional[int] = None, timeout: float = 10.0
     ) -> Dict[str, Any]:
+        """Runs one analysis. ``fen`` must already be validated and normalized."""
         await self._ensure_initialised()
 
-        # Reject if queue capacity is exceeded
-        if self.waiting_count >= self.max_queue_size:
+        if self._available.empty() and self.waiting_count >= self.max_queue_size:
             return {"error": "Server busy: maximum analysis queue size reached", "queue_full": True}
 
         self.waiting_count += 1
-        slot = -1
         try:
-            # Wait for worker slot
             slot = await self._available.get()
         finally:
             self.waiting_count -= 1
 
         self.active_count += 1
         try:
+            worker = await self._worker_for(slot)
+            if worker is None:
+                return {"error": "Engine binary not available or failed to start with requested model"}
+            return await worker.analyze_position(fen, depth=depth, movetime_ms=movetime_ms, timeout=timeout)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - reported as a generic engine failure
+            logger.exception("engine worker %d failed", slot)
             worker = self._workers[slot]
-            if worker is None or not worker.is_alive():
-                if worker is not None:
-                    await worker.close()
-                worker = UciEngineProcess(
-                    self.binary_path,
-                    eval_mode=self.eval_mode,
-                    model_path=self.model_path,
-                    use_policy=self.use_policy,
-                    neural_weight=self.neural_weight,
-                    hash_mb=self.hash_mb,
-                )
-                started = await worker.start()
-                if not started:
-                    self._workers[slot] = None
-                    return {"error": "Engine binary not available or failed to start with requested model"}
-                self._workers[slot] = worker
-
-            res = await worker.analyze_position(fen, depth=depth, movetime_ms=movetime_ms, timeout=timeout)
-            return res
-        except Exception as exc:  # noqa: BLE001
-            if self._workers[slot] is not None:
-                await self._workers[slot].close()  # type: ignore[union-attr]
+            if worker is not None:
+                worker.kill()
                 self._workers[slot] = None
-            return {"error": str(exc)}
+            return {"error": type(exc).__name__}
         finally:
             self.active_count -= 1
-            if slot != -1:
-                await self._available.put(slot)
+            self._available.put_nowait(slot)
 
-    async def shutdown(self):
-        """Gracefully terminates all persistent worker processes."""
-        await self._ensure_initialised()
+    async def shutdown(self) -> None:
+        """Stops every worker process."""
         for i, worker in enumerate(self._workers):
             if worker is not None:
                 await worker.close()

@@ -42,7 +42,8 @@ class Settings(BaseSettings):
     # Engine evaluation mode & model configuration
     # Modes: Classical, Neural, Hybrid
     ENGINE_EVAL_MODE: str = os.getenv("ENGINE_EVAL_MODE", "Classical")
-    ENGINE_MODEL_PATH: str = os.getenv("ENGINE_MODEL_PATH", "research/checkpoints/model_test.rks")
+    # Optional .rks file, set by the operator only; clients can never choose a path.
+    ENGINE_MODEL_PATH: str = os.getenv("ENGINE_MODEL_PATH", "")
     ENGINE_USE_POLICY: bool = os.getenv("ENGINE_USE_POLICY", "false").lower() in ("true", "1", "yes")
     ENGINE_NEURAL_WEIGHT: int = int(os.getenv("ENGINE_NEURAL_WEIGHT", "50"))
     ENGINE_HASH_MB: int = int(os.getenv("ENGINE_HASH_MB", "64"))
