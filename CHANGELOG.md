@@ -18,7 +18,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.1.0] — 2026-11-03
 
-First complete, production-ready release of the RookSac chess engine and web application.
+First complete internal milestone of the RookSac chess engine and web application (not a public release; see `docs/PROJECT_STATUS.md` for verified scope).
 
 ### Engine (C++20)
 

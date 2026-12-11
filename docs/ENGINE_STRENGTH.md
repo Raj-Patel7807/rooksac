@@ -22,7 +22,9 @@ All reported matches adhere to the standard controls specified in [`docs/match_c
 
 | Match ID  | Candidate                | Baseline      | Conditions                         | Score (W/D/L) | Score % | $\Delta\text{Elo}$ [95% CI]      | SPRT LLR [Bounds]                     | Decision      | Artifact                                |
 | :-------- | :----------------------- | :------------ | :--------------------------------- | :------------ | :------ | :------------------------------- | :------------------------------------ | :------------ | :-------------------------------------- |
-| **M-001** | `NegamaxAgent` (depth 2) | `GreedyAgent` | Fixed Depth 2, 20 openings, paired | 20 / 0 / 0    | 100.0%  | $+\infty$ [$+\infty$, $+2400.0$] | $71.4 \times 10^6$ [$-2.94$, $+2.94$] | **ACCEPT H1** | `docs/benchmarks/sprint06_internal.pgn` |
+| M-001 | `NegamaxAgent` (depth 2) | `GreedyAgent` | Fixed Depth 2, 20 openings, paired | 20 / 0 / 0    | 100.0%  | $+\infty$ [$+\infty$, $+2400.0$] | $71.4 \times 10^6$ [$-2.94$, $+2.94$] | **ACCEPT H1** | `docs/benchmarks/sprint06_internal.pgn` |
+
+M-001 only shows that depth-2 search beats a 1-ply material grabber. It is a smoke test, not a rating, and no Elo estimate for RookSac exists yet.
 
 ---
 
