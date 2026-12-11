@@ -49,3 +49,7 @@ research/runs/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Local Makefile overrides (machine-specific tool paths)
+/config.mk
+/build-debug/

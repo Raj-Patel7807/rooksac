@@ -58,6 +58,8 @@ uv run uvicorn app.backend.main:app --port 8000
 cd app/frontend && npm ci && npm run dev
 ```
 
+Or use the `Makefile` shortcuts (`make help`): `make setup`, `make build`, `make test`, `make dev`, `make docker-up`. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#make-shortcuts).
+
 ### Using the engine from a chess GUI
 
 `build/rooksac` is a UCI engine: add it to any UCI GUI (Cute Chess, Arena, Banksia), or drive it by hand:

@@ -10,6 +10,23 @@
 | Node.js + npm | 22+ | frontend |
 | clang-format / clang-tidy | 15+ (optional) | formatting and static analysis |
 
+## Make shortcuts
+
+The root `Makefile` wraps the commands below. Run `make help` for the full list. Run it from a POSIX shell (Linux, macOS, WSL or Git Bash). On Windows, GNU Make 3.81+ or `mingw32-make` both work.
+
+| Command | Does |
+| --- | --- |
+| `make setup` | `uv sync` and `npm ci` |
+| `make build` / `make test-engine` | Release build into `build/` / C++ tests |
+| `make test` / `make check` | C++, Python and frontend tests / the same plus Playwright E2E |
+| `make dev` | backend on :8000 and Vite on :3000 together |
+| `make uci` / `make bench` | interactive engine / UCI bench |
+| `make train-smoke` / `make train INPUT=<file.pgn.zst>` | training pipeline |
+| `make match BASELINE=<engine>` | classical match against another build |
+| `make docker-up` / `make docker-down` / `make docker-logs` | the Compose stack (app on :8080) |
+
+Machine-specific tool paths go in an untracked `config.mk`. For example, `TOOLS_PATH := /c/MinGW/mingw64/bin:/path/to/cmake/bin` is put first on `PATH` for every command. The generator defaults to MinGW Makefiles on Windows and Unix Makefiles elsewhere. An existing `build/` keeps the generator it was configured with.
+
 ## Engine
 
 ```bash
