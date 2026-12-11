@@ -73,6 +73,23 @@ void testBasicMatesAreConverted() {
     }
 }
 
+/// Bishop and knight can only mate in a corner of the bishop's colour, so the defending king must
+/// be driven there. This takes longer and needs a deeper search than KQK or KRK.
+void testBishopKnightMate() {
+    const char* positions[] = {
+        "8/8/8/4k3/8/8/8/2B1KN2 w - - 0 1",  // dark-squared bishop
+        "8/8/8/3k4/8/8/8/1N2KB2 w - - 0 1",  // light-squared bishop
+    };
+    for (const char* fen : positions) {
+        std::uint32_t plies = 0;
+        const GameResult result = selfPlay(fen, 8, 99, plies, [](const Position&) { return false; });
+        require(result == GameResult::Checkmate,
+                std::string("bishop and knight mate within fifty moves: ") + fen + " (plies " +
+                    std::to_string(plies) + ")");
+        std::cout << "  mated in " << plies << " plies: " << fen << '\n';
+    }
+}
+
 /// Winning pawn endings must reach a queen: king in front of the pawn (key squares), and a pawn
 /// outside the defending king's square (pawn race against a bare king).
 void testWinningPawnEndingsPromote() {
@@ -98,6 +115,7 @@ void testWinningPawnEndingsPromote() {
 int main() {
     testBasicMatesAreConverted();
     testWinningPawnEndingsPromote();
+    testBishopKnightMate();
     std::cout << "endgame tests passed\n";
     return 0;
 }
