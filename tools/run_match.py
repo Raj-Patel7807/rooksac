@@ -23,7 +23,10 @@ import json
 import os
 import subprocess
 import sys
+import random
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -60,7 +63,7 @@ class UciEngine:
     """Encapsulates a synchronous subprocess connection to a UCI engine."""
 
     def __init__(self, binary_path: str, options: Dict[str, Any]):
-        self.binary_path = binary_path
+        self.binary_path = os.path.abspath(binary_path)  # Windows cannot spawn relative paths with "/"
         self.options = options
         self.process: Optional[subprocess.Popen] = None
 
@@ -69,7 +72,7 @@ class UciEngine:
             [self.binary_path],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,  # never read; a full pipe would block the engine
             text=True,
             bufsize=1,
         )
@@ -196,7 +199,7 @@ def play_game(
     engine_black: UciEngine,
     initial_fen: str,
     time_control: Dict[str, Any],
-    max_plies: int = 200,
+    max_plies: int = 400,
 ) -> Tuple[str, str, List[str], Dict[str, Any]]:
     """Plays a single game between two engines from an initial FEN."""
     board = chess.Board(initial_fen)
@@ -311,6 +314,7 @@ def run_ab_match(
     time_control: Optional[Dict[str, Any]] = None,
     elo0: float = 0.0,
     elo1: float = 5.0,
+    concurrency: int = 1,
 ) -> Dict[str, Any]:
     """
     Runs a paired A/B match between engine configuration A and B.
@@ -326,72 +330,84 @@ def run_ab_match(
     print(f"Starting A/B Match: {config_a['name']} (Candidate) vs {config_b['name']} (Baseline)")
     print(f"Pairs: {len(openings)} ({len(openings) * 2} games total), TimeControl: {time_control}")
 
-    engine_a = UciEngine(binary_path, config_a.get("options", {}))
-    engine_b = UciEngine(binary_path, config_b.get("options", {}))
-    engine_a.start()
-    engine_b.start()
-
     wins_a = 0
     losses_a = 0
     draws = 0
-
-    pgn_path = out_path / "match.pgn"
-    pgn_file = open(pgn_path, "w", encoding="utf-8")
-
-    game_num = 1
     total_nodes_a = 0
     total_time_a = 0.0
     total_nodes_b = 0
     total_time_b = 0.0
+    lock = threading.Lock()
 
-    t_start = time.perf_counter()
-
-    try:
-        for fen in openings:
-            # Game 1: Engine A as White, Engine B as Black
+    def play_pair(fen: str) -> List[Tuple[str, str, str, str, List[str], Dict[str, Any]]]:
+        """Plays both colours of one opening with fresh engine processes."""
+        engine_a = UciEngine(config_a.get("binary", binary_path), config_a.get("options", {}))
+        engine_b = UciEngine(config_b.get("binary", binary_path), config_b.get("options", {}))
+        engine_a.start()
+        engine_b.start()
+        try:
             res1, term1, moves1, stats1 = play_game(engine_a, engine_b, fen, time_control)
-            total_nodes_a += stats1["white_nodes"]
-            total_time_a += stats1["white_time_s"]
-            total_nodes_b += stats1["black_nodes"]
-            total_time_b += stats1["black_time_s"]
-
-            if res1 == "1-0":
-                wins_a += 1
-            elif res1 == "0-1":
-                losses_a += 1
-            else:
-                draws += 1
-
-            write_pgn_game(pgn_file, game_num, config_a["name"], config_b["name"], fen, res1, term1, moves1)
-            game_num += 1
-
-            # Game 2: Engine B as White, Engine A as Black (Color swapped)
             res2, term2, moves2, stats2 = play_game(engine_b, engine_a, fen, time_control)
-            total_nodes_b += stats2["white_nodes"]
-            total_time_b += stats2["white_time_s"]
-            total_nodes_a += stats2["black_nodes"]
-            total_time_a += stats2["black_time_s"]
+        finally:
+            engine_a.quit()
+            engine_b.quit()
+        return [
+            ("A", res1, term1, fen, moves1, stats1),
+            ("B", res2, term2, fen, moves2, stats2),
+        ]
 
-            if res2 == "0-1":
-                wins_a += 1
-            elif res2 == "1-0":
-                losses_a += 1
-            else:
-                draws += 1
+    pgn_path = out_path / "match.pgn"
+    t_start = time.perf_counter()
+    games_by_opening: Dict[int, List[Tuple[str, str, str, str, List[str], Dict[str, Any]]]] = {}
 
-            write_pgn_game(pgn_file, game_num, config_b["name"], config_a["name"], fen, res2, term2, moves2)
-            game_num += 1
+    with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
+        futures = {pool.submit(play_pair, fen): idx for idx, fen in enumerate(openings)}
+        for future in as_completed(futures):
+            games = future.result()
+            with lock:
+                games_by_opening[futures[future]] = games
+                for white, result, _term, _fen, _moves, stats in games:
+                    a_is_white = white == "A"
+                    nodes_a, nodes_b = (
+                        (stats["white_nodes"], stats["black_nodes"]) if a_is_white
+                        else (stats["black_nodes"], stats["white_nodes"])
+                    )
+                    time_a, time_b = (
+                        (stats["white_time_s"], stats["black_time_s"]) if a_is_white
+                        else (stats["black_time_s"], stats["white_time_s"])
+                    )
+                    total_nodes_a += nodes_a
+                    total_nodes_b += nodes_b
+                    total_time_a += time_a
+                    total_time_b += time_b
+                    a_won = (result == "1-0" and a_is_white) or (result == "0-1" and not a_is_white)
+                    a_lost = (result == "0-1" and a_is_white) or (result == "1-0" and not a_is_white)
+                    if a_won:
+                        wins_a += 1
+                    elif a_lost:
+                        losses_a += 1
+                    else:
+                        draws += 1  # includes games stopped at the ply cap
 
-            # Intermediate SPRT Check
-            llr, lower, upper = compute_llr(wins_a, losses_a, draws, elo0, elo1)
-            games_played = wins_a + losses_a + draws
-            score_pct = (wins_a + 0.5 * draws) / games_played * 100.0
-            print(f"[{games_played:02d}/{len(openings)*2}] Score: {score_pct:.1f}% (+{wins_a} ={draws} -{losses_a}) LLR: {llr:.3f} [{lower:.2f}, {upper:.2f}]")
+                llr, lower, upper = compute_llr(wins_a, losses_a, draws, elo0, elo1)
+                played = wins_a + losses_a + draws
+                score_pct = (wins_a + 0.5 * draws) / played * 100.0
+                print(
+                    f"[{played:3d}/{len(openings) * 2}] Score: {score_pct:.1f}% "
+                    f"(+{wins_a} ={draws} -{losses_a}) LLR: {llr:.3f} [{lower:.2f}, {upper:.2f}]",
+                    flush=True,
+                )
 
-    finally:
-        pgn_file.close()
-        engine_a.quit()
-        engine_b.quit()
+    # Write games in opening order so the PGN is reproducible regardless of thread timing.
+    with open(pgn_path, "w", encoding="utf-8") as pgn_file:
+        game_num = 1
+        for idx in sorted(games_by_opening):
+            for white, result, term, fen, moves, _stats in games_by_opening[idx]:
+                white_name, black_name = (
+                    (config_a["name"], config_b["name"]) if white == "A" else (config_b["name"], config_a["name"])
+                )
+                write_pgn_game(pgn_file, game_num, white_name, black_name, fen, result, term, moves)
+                game_num += 1
 
     total_duration = time.perf_counter() - t_start
     total_games = wins_a + losses_a + draws
@@ -456,6 +472,43 @@ def run_ab_match(
     return report
 
 
+def generate_openings(
+    binary_path: str, count: int, seed: int, plies: int = 8, max_abs_cp: int = 80, depth: int = 8
+) -> List[str]:
+    """Builds a reproducible test opening set: random legal plies from the start position,
+    kept only when the engine scores the result as roughly balanced. The engine never sees
+    this set during play; it only gives matches varied, fair starting positions."""
+    rng = random.Random(seed)
+    engine = UciEngine(binary_path, {"Hash": "16"})
+    engine.start()
+    seen: set = set()
+    fens: List[str] = []
+    try:
+        while len(fens) < count:
+            board = chess.Board()
+            for _ in range(plies):
+                moves = list(board.legal_moves)
+                if not moves:
+                    break
+                board.push(rng.choice(moves))
+            if board.is_game_over() or board.epd() in seen:
+                continue
+            seen.add(board.epd())
+            fen = board.fen()
+            _move, metrics = engine.search(fen=fen, moves=[], depth=depth)
+            if abs(metrics.get("score", 0)) <= max_abs_cp:
+                fens.append(fen)
+    finally:
+        engine.quit()
+    return fens
+
+
+def parse_tc(tc: str) -> Dict[str, Any]:
+    """Parses 'seconds+increment' (e.g. '5+0.05') into clock milliseconds."""
+    base, _, inc = tc.partition("+")
+    return {"initial_time_ms": int(float(base) * 1000), "inc_ms": int(float(inc or 0) * 1000)}
+
+
 def write_pgn_game(
     f,
     round_num: int,
@@ -493,6 +546,13 @@ def write_pgn_game(
 def main():
     parser = argparse.ArgumentParser(description="Run RookSac reproducible A/B strength validation.")
     parser.add_argument("--binary", default="build/rooksac.exe" if os.name == "nt" else "build/rooksac")
+    parser.add_argument("--binary-a", default=None, help="Candidate binary (defaults to --binary)")
+    parser.add_argument("--binary-b", default=None, help="Baseline binary (defaults to --binary)")
+    parser.add_argument("--tc", default=None, help="Clock time control 'seconds+increment', e.g. 5+0.05")
+    parser.add_argument("--concurrency", type=int, default=1, help="Opening pairs played in parallel")
+    parser.add_argument("--generate-openings", type=int, default=None, metavar="N",
+                        help="Write N balanced random openings to --openings and exit")
+    parser.add_argument("--seed", type=int, default=1, help="Seed for --generate-openings")
     parser.add_argument("--mode-a", choices=["classical", "neural", "neural_policy", "hybrid"], default="neural")
     parser.add_argument("--mode-b", choices=["classical", "neural", "neural_policy", "hybrid"], default="classical")
     parser.add_argument("--model", default="research/checkpoints/model_test.rks")
@@ -504,6 +564,16 @@ def main():
     parser.add_argument("--elo0", type=float, default=0.0)
     parser.add_argument("--elo1", type=float, default=5.0)
     args = parser.parse_args()
+
+    if args.generate_openings:
+        fens = generate_openings(args.binary, args.generate_openings, args.seed)
+        with open(args.openings, "w", encoding="utf-8") as f:
+            f.write(f"# {len(fens)} balanced openings: 8 random plies, |eval| <= 80 cp at depth 8, seed {args.seed}\n")
+            f.write("# Generated by tools/run_match.py --generate-openings; used only to vary match starts.\n")
+            for fen in fens:
+                f.write(fen + "\n")
+        print(f"Wrote {len(fens)} openings to {args.openings}")
+        return
 
     configs = {
         "classical": {
@@ -524,22 +594,31 @@ def main():
         },
     }
 
-    tc = {}
-    if args.movetime:
+    tc: Dict[str, Any] = {}
+    if args.tc:
+        tc = parse_tc(args.tc)
+    elif args.movetime:
         tc["movetime_ms"] = args.movetime
     else:
         tc["depth"] = args.depth
 
+    config_a = dict(configs[args.mode_a], binary=args.binary_a or args.binary)
+    config_b = dict(configs[args.mode_b], binary=args.binary_b or args.binary)
+    if config_a["name"] == config_b["name"]:
+        config_a["name"] += "-A"
+        config_b["name"] += "-B"
+
     run_ab_match(
         binary_path=args.binary,
-        config_a=configs[args.mode_a],
-        config_b=configs[args.mode_b],
+        config_a=config_a,
+        config_b=config_b,
         openings_path=args.openings,
         output_dir=args.output_dir,
         pairs=args.pairs,
         time_control=tc,
         elo0=args.elo0,
         elo1=args.elo1,
+        concurrency=args.concurrency,
     )
 
 

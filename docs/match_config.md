@@ -91,6 +91,23 @@ python tools/run_match.py --mode-a neural --mode-b classical --model research/ch
 python tools/run_match.py --mode-a neural_policy --mode-b classical --model research/checkpoints/model_test.rks --pairs 10 --depth 3 --output-dir research/experiments/policy_vs_classical
 ```
 
+#### Comparing two engine builds
+
+Engine changes are measured by playing the new build against a saved copy of the previous one:
+
+```bash
+# Once: build the 200-position balanced opening set (already committed as tools/openings_balanced.epd)
+uv run python -m tools.run_match --binary build/rooksac --generate-openings 200 --seed 1 --openings tools/openings_balanced.epd
+
+# Candidate vs baseline: 200 opening pairs (400 games), 5 s + 0.05 s clocks, 10 games in parallel
+uv run python -m tools.run_match --mode-a classical --mode-b classical \
+  --binary-a build/rooksac --binary-b /path/to/baseline/rooksac \
+  --openings tools/openings_balanced.epd --pairs 200 --tc 5+0.05 --concurrency 10 \
+  --output-dir research/experiments/<change>
+```
+
+Each opening is played twice with colours swapped, with fresh engine processes per pair. Games end by checkmate, stalemate, insufficient material, the fifty-move rule, threefold repetition, or a 400-ply cap. Capped games count as draws and are labelled "Max plies reached" in the PGN.
+
 ### Cute Chess CLI (External Engine Match)
 
 ```bash
