@@ -85,6 +85,8 @@ npm run dev        # http://localhost:3000, proxies /api (including the WebSocke
 npm run build      # production bundle in dist/
 ```
 
+Pages have their own addresses (`/play`, `/analysis`, `/learn`, …); the dev server, nginx and `vercel.json` all serve `index.html` for them. `npm test` runs the Vitest unit tests and `npm run e2e` the Playwright tests against a real backend and engine (MinGW `bin` first on `PATH` on Windows).
+
 `ROOKSAC_API_PROXY` changes the dev proxy target. When the frontend is hosted apart from the backend, set the `VITE_*` variables below.
 
 ## Tests
@@ -172,6 +174,17 @@ docker run --rm -p 8000:8000 -v "$PWD/models:/opt/rooksac/models:ro" \
   -e ENGINE_EVAL_MODE=Hybrid -e ENGINE_MODEL_PATH=/opt/rooksac/models/model.rks rooksac-backend
 ```
 
+**Model in Compose:** Compose mounts `ROOKSAC_MODEL_DIR` (default `models/`) read-only at `/opt/rooksac/models`. Copy a `.rks` file there and start with the model path set; the default mode stays Classical unless `ENGINE_EVAL_MODE` is set:
+
+```bash
+cp research/runs/<run>/model/rooksac_policy_value.rks models/
+ENGINE_MODEL_PATH=/opt/rooksac/models/rooksac_policy_value.rks \
+  docker compose -f deploy/docker/docker-compose.yml up --build -d
+make docker-health     # model_ready should be true; model_error explains a failure
+```
+
+Compose also reads `ENGINE_EVAL_MODE`, `ENGINE_USE_POLICY` and `ENGINE_NEURAL_WEIGHT`. The backend is published on `127.0.0.1:8000` only; the app on `:8080` proxies `/api`.
+
 **Health:** `/api/v1/live` checks that the process is up, and `/api/v1/ready` that an engine worker is ready. `/api/v1/health` always returns 200 with the full status.
 
 **Model download:** `tools/download_model.py` fetches a model pinned to a Hugging Face revision and checks its SHA-256. A token for a private repository goes in the server-side `HF_TOKEN`, never into an image or the frontend.
@@ -186,8 +199,16 @@ docker run --rm -p 8000:8000 -v "$PWD/models:/opt/rooksac/models:ro" \
 4. Run the pipeline smoke test. If a model ships, record its SHA-256, re-run `verify` and run a mode match.
 5. Record `bench` nodes and a match against the previous release.
 6. Scan for secrets, absolute paths and large files. Run `npm audit` and `pip-audit` on `uv export --no-dev`, then check `NOTICE`.
-7. Build both images, run them, and check they are healthy as non-root users.
+7. Build both images, run them, and check they are healthy as non-root users: once Classical-only, once with a model mounted (`/health` reports `model_ready: true`, and a Neural request reports `value_evals > 0`).
 8. Update the README, CHANGELOG and docs. Create a local annotated tag only.
+
+**Product upgrade (`feat/endgame`, 2026-12-11, Windows 11, GCC 14.2):**
+- C++: Release 15/15.
+- Python: backend 35/35, ML 39/39, tools 7/7.
+- Frontend: typecheck clean, lint with warnings only, Vitest 55/55, build OK, Playwright 9/9.
+- Docker, Classical only: both containers healthy as `rooksac` and `nginx`; `/health` reports `model_ready: false`; a Classical search works through the `/api` proxy; a Neural request gets 409; `/learn` serves the app.
+- Docker with the 3-epoch model mounted read-only: `model_ready: true` (4 blocks × 32 channels); Neural, Hybrid and policy requests report `value_evals` and `policy_evals` above zero.
+- Not re-run in this round: Debug build, sanitizers, `npm audit`, `pip-audit`.
 
 **Last run (v1.0.0-rc.1, 2026-12-11, Windows 11, GCC 14.2, Python 3.12, Node 22; sanitizers on WSL with GCC 13.3):**
 - C++: Release 15/15, Debug 15/15, ASan + UBSan 15/15 with no reports.
@@ -201,6 +222,7 @@ docker run --rm -p 8000:8000 -v "$PWD/models:/opt/rooksac/models:ro" \
 ## Troubleshooting
 
 - **Tests exit with `0xc0000139` or crash at once on Windows:** another `libstdc++-6.dll` (for example Git's) is found first. Put the compiler's `bin` directory first on `PATH`.
+- **`/health` reports `Cannot access model file` in Docker when started from Git Bash:** Git Bash rewrites `/opt/...` into a Windows path. Run `export MSYS_NO_PATHCONV=1` first, or use PowerShell.
 - **`cmake` or `ninja` not found:** they may be installed only as Python packages. Add their directory to `PATH` or `config.mk`.
 - **The neural test reports a skipped real-model check:** this is expected without a local `research/checkpoints/model_test.rks`. Models are never committed.
 - **`uv sync --extra research` is slow the first time:** it downloads PyTorch.

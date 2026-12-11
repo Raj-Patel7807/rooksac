@@ -91,7 +91,7 @@ The significant technical decisions, newest last. Add an entry when a change alt
   - Data is stored only in `localStorage`.
 - **Reason:** The old 770-line play component allowed moves after a game ended and mixed stale engine replies into new games.
 - **Alternatives:** A state library (unnecessary at this size); server-side game storage (out of scope).
-- **Consequences:** Features the backend cannot support (draw offers to the engine, online play, ratings) are not shown. Component tests stub the board, and Playwright covers the real board.
+- **Consequences:** Features the backend cannot support (online play, ratings) are not shown; draw offers to the engine were added later (decision 13). Component tests stub the board, and Playwright covers the real board.
 
 ## 10. Docker images without models, as non-root users
 
@@ -102,3 +102,34 @@ The significant technical decisions, newest last. Add an entry when a change alt
   - Healthchecks on `/ready` and on `127.0.0.1` respectively.
 - **Reason:** Small, safe images that work without a model.
 - **Consequences:** Running a model requires mounting it. The frontend healthcheck must use IPv4, because `localhost` resolves to `::1` in the nginx image.
+
+## 11. Evaluation mode chosen per request, reported from the engine
+
+- **Decision:**
+  - The operator's `ENGINE_EVAL_MODE` is only the default. REST and WebSocket requests may set `eval_mode`, `neural_weight` and `use_policy`.
+  - The engine prints `info string evalstats` with the mode it really used and its network call counts before every `bestmove`; the backend returns these and the UI shows them.
+  - A request that needs a model when none is loaded is refused with 409 instead of silently running Classical.
+- **Reason:** Neural and Hybrid existed in the engine but could not be used from the product, and a silent fallback would have made any comparison misleading.
+- **Alternatives:** One mode per deployment (the previous design); separate worker pools per mode (more processes for little gain).
+- **Consequences:** A worker resends only the UCI options that changed between jobs. The model path stays operator-only.
+
+## 12. A small History API router instead of a routing library
+
+- **Decision:** `src/router.tsx` maps seven fixed paths with `useSyncExternalStore` and `pushState`; Play stays mounted while hidden.
+- **Reason:** The site has a handful of static pages and no nested routes or loaders, so a library would add more than it saves.
+- **Consequences:** Unknown paths show a 404 page; servers must serve `index.html` for every path (nginx and Vercel already do).
+
+## 13. Premoves, annotations and draw offers on the client
+
+- **Decision:**
+  - Premoves are queued if the move is geometrically possible for the piece and are checked with chess.js when the engine has replied; an illegal one is dropped with a notice and never played.
+  - Arrows and square marks are drawn with right-click drag (Shift, Ctrl and Alt pick colours) or a tap mode for touch screens, kept per position, and never sent to the server.
+  - The engine accepts a draw offer only when its own last search scored the position at -150 cp or worse for itself.
+- **Reason:** These are common expectations of a chess site and need no backend support.
+- **Consequences:** The draw rule is a simple threshold, not a negotiated evaluation.
+
+## 14. Piece sets limited to licensed or original artwork
+
+- **Decision:** Three piece sets: the Staunton set bundled with react-chessboard (MIT), an original geometric set drawn for this project, and Unicode chess glyphs rendered with the user's system fonts.
+- **Reason:** Many popular online piece sets have unclear or restrictive licences.
+- **Consequences:** The glyph set's look depends on the operating system's fonts.

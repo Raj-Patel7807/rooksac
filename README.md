@@ -20,15 +20,16 @@ RookSac is a chess engine written from scratch in C++20, with an offline PyTorch
   - Stages are resumable; a smoke-test mode runs in about 2 minutes.
 - **Web app:**
   - FastAPI backend with a bounded engine pool, input validation, deadlines and cancellation.
-  - React frontend: games against the engine or two players, clocks, PGN, and live analysis over WebSocket.
+  - React frontend with Home, Play, Analysis, Learn, Games, Settings and About pages: games against the engine or two players with clocks, premoves and draw offers; right-click arrows and highlights; seven board themes, three piece sets and a light theme; live analysis over WebSocket and a whole-game evaluation graph.
+  - Classical, Neural and Hybrid evaluation selectable per game or analysis, with the mode actually used reported back.
 
 ## Status
 
 Release candidate **v1.0.0-rc.1, classical-only**. The engine plays with its hand-written evaluation and needs no model file.
 
 The neural modes work but are not recommended:
-- The only real model (one epoch on 0.65M positions) runs about 1000× fewer nodes per second than classical search.
-- In Hybrid mode it scored 37.5% against Classical over 20 games.
+- Neural evaluation runs about 1000× fewer nodes per second than classical search (about 1k against 850k).
+- The first model (one epoch on 0.65M positions) scored 37.5% against Classical in Hybrid mode over 20 games. A three-epoch model has a better policy (legal top-1 30.4% against 25.5%) but scored 27.5% in the same match.
 
 No Elo rating has been measured. See [Limitations](#limitations).
 
@@ -110,6 +111,8 @@ The individual commands are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#tests).
 
 - No measured Elo. The UI's six levels are search depths, not ratings, and engine-vs-engine results so far are inconclusive.
 - Neural evaluation is far too slow to help at normal time controls, and the trained model is weak.
+- Policy move ordering costs about 17× in search speed and is off by default.
+- The Learn page has five fixed exercises, not a generated puzzle set.
 - Single-threaded search, with no pondering, opening book or tablebases.
 - The web app has no accounts or online play; saved games stay in the browser.
 - The backend depends on python-chess, which is GPL-3.0-or-later (see [docs/PROVENANCE.md](docs/PROVENANCE.md)).

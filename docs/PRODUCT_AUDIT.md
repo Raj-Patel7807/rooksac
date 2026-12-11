@@ -61,7 +61,7 @@ Severity: **Critical** breaks core use or security; **High** a documented capabi
 
 - **Where:** `research/nn/train.py` (resume restores the cosine schedule with the old `T_max`).
 - **Problem:** `--resume` is meant for interrupted runs. Raising `epochs` and resuming a finished run reuses the saved `T_max`, so the cosine schedule climbs back towards the initial rate instead of continuing to decay.
-- **Fix:** after a resume, the schedule's horizon is set to the configured epoch count.
+- **Resolution:** kept as documented behaviour rather than changed. `--resume` exists to finish an interrupted run with the same configuration; training longer is done with a new run (as the three-epoch run was). [ML.md](ML.md) states this.
 
 ### R3. Engine settings are not range-checked at startup — Low
 
@@ -77,8 +77,9 @@ Severity: **Critical** breaks core use or security; **High** a documented capabi
 
 ## Design limitations (documented, not changed)
 
-- **Neural strength.** The only trained model (4 × 32, one epoch on about 0.65M positions) lost a 20-game Hybrid-vs-Classical match (+0 =15 −5, Elo −89, 95% CI [−164, −21]). Classical stays the default; the UI labels Neural and Hybrid as experimental.
-- **Neural speed.** Native inference is about 1k nodes/s against roughly 100× that for Classical, so Neural and Hybrid reach much lower depths in the same time.
+- **Neural strength.** The first trained model (4 × 32, one epoch on about 0.65M positions) lost a 20-game Hybrid-vs-Classical match (+0 =15 −5, Elo −89, 95% CI [−164, −21]). The three-epoch model did no better (+0 =11 −9, 27.5%, Elo −168, 95% CI [−280, −82]). Classical stays the default; the UI labels Neural and Hybrid as experimental.
+- **Neural speed.** Native inference runs about 1k nodes/s against about 850k for Classical (roughly 1000×), so Neural and Hybrid reach much lower depths in the same time (2–3 plies against about 10 at 2 s per move; see [ML.md](ML.md#engine-speed-by-mode)).
+- **Policy ordering is expensive.** With `UsePolicy` on, Classical search drops from about 850k to about 49k nodes/s and from depth 10.4 to 5.8 at 2 s per move, because every interior node at depth ≥ 3 runs a forward pass. Better ordering does not make up for that at these depths.
 - **Duplicate forward passes with policy ordering.** With `UsePolicy`, each interior node at depth ≥ 3 runs a full forward pass for its policy logits, and leaf evaluation runs another for the value. Sharing them needs a value cache and is left for later.
 - **No accounts or server-side storage.** Settings and saved games live in the browser's `localStorage`.
 - **Engine strength levels** set only the search depth and are not rating estimates.
@@ -102,14 +103,14 @@ Severity: **Critical** breaks core use or security; **High** a documented capabi
 
 | ID | Severity | Status | Verified by |
 | --- | --- | --- | --- |
-| A1 | High | Open | |
-| A2 | High | Open | |
-| A3 | High | Open | |
-| A4 | Medium | Open | |
-| A5 | Medium | Open | |
-| A6 | Low | Open | |
-| A7 | Low | Open | |
-| R1 | Medium | Open | |
-| R2 | Low | Open | |
-| R3 | Low | Open | |
-| R4 | Low | Open | |
+| A1 | High | Fixed | `neural-eval-test` (UCI model-error lines); backend `test_corrupt_model_reason_is_reported`; 9b2fc9c, 9735a71 |
+| A2 | High | Fixed | `neural-eval-test` (missing path reported); 9b2fc9c |
+| A3 | High | Fixed | backend per-request mode tests; frontend unit and e2e tests; 9735a71, 02bbce9, 0210e26 |
+| A4 | Medium | Fixed | Compose run with a mounted model: `model_ready: true`, Neural requests use the network ([DEVELOPMENT.md](DEVELOPMENT.md#release-checklist)); 916b39b |
+| A5 | Medium | Fixed | Compose run: requests through the frontend are logged with the client's address, not the proxy's; 916b39b |
+| A6 | Low | Fixed | backend `moves_count == 3` test; 9735a71 |
+| A7 | Low | Fixed | page title and favicon; 196ca76 |
+| R1 | Medium | Fixed | backend time-cap test; frontend `engineMoveRequest` test; 9735a71, 02bbce9 |
+| R2 | Low | Documented | resume is for interrupted runs (see above) |
+| R3 | Low | Fixed | backend settings-validation test; 9735a71 |
+| R4 | Low | Fixed | published on 127.0.0.1; 916b39b |
