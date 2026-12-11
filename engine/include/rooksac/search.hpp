@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <vector>
 
 #include "rooksac/evaluation.hpp"
 #include "rooksac/material.hpp"
@@ -80,6 +81,9 @@ struct SearchLimits {
     std::optional<std::uint32_t> incrementMs{};       ///< Clock increment per move in ms.
     std::optional<std::uint32_t> movesToGo{};         ///< Moves to next time control.
     std::optional<TimeAllocation> timeAllocation{};   ///< Pre-computed or derived time allocation.
+    /// Zobrist keys of the game positions before the root, oldest first (root excluded).
+    /// Lets the search score a return to an earlier game position as a draw.
+    std::vector<std::uint64_t> gameHistory{};
 
     constexpr SearchLimits() noexcept = default;
     constexpr explicit SearchLimits(std::uint32_t d) noexcept : depth(d) {}

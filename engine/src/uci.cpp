@@ -8,6 +8,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "rooksac/benchmark.hpp"
@@ -242,6 +243,7 @@ void EngineSession::handleUciNewGame() {
     stopSearch();
     joinSearch();
     position_ = Position::startPosition();
+    gameHistory_.clear();
     ttable_.clear();
 }
 
@@ -254,9 +256,12 @@ void EngineSession::handlePosition(std::string_view args) {
         return;
     }
 
+    // Build the new position on locals so a bad command leaves the current one unchanged.
+    Position position;
+    std::vector<std::uint64_t> history;
     std::size_t moveIndex = 0;
     if (tokens[0] == "startpos") {
-        position_ = Position::startPosition();
+        position = Position::startPosition();
         moveIndex = 1;
     } else if (tokens[0] == "fen") {
         // Collect FEN tokens until "moves" or end
@@ -273,7 +278,7 @@ void EngineSession::handlePosition(std::string_view args) {
             err_ << "info string invalid FEN: " << fenStr << '\n';
             return;
         }
-        position_ = *posOpt;
+        position = *posOpt;
         moveIndex = i;
     } else {
         err_ << "info string malformed position command\n";
@@ -283,15 +288,19 @@ void EngineSession::handlePosition(std::string_view args) {
     if (moveIndex < tokens.size() && tokens[moveIndex] == "moves") {
         ++moveIndex;
         for (std::size_t i = moveIndex; i < tokens.size(); ++i) {
-            auto mOpt = parseMove(position_, tokens[i]);
+            auto mOpt = parseMove(position, tokens[i]);
             if (!mOpt.has_value()) {
                 err_ << "info string illegal or malformed move: " << tokens[i] << '\n';
                 return;
             }
+            history.push_back(position.zobristHash());
             UndoState undo;
-            static_cast<void>(position_.makeMove(*mOpt, undo));
+            static_cast<void>(position.makeMove(*mOpt, undo));
         }
     }
+
+    position_ = position;
+    gameHistory_ = std::move(history);
 }
 
 void EngineSession::handleGo(std::string_view args) {
@@ -361,6 +370,7 @@ void EngineSession::handleGo(std::string_view args) {
     stopToken_.reset();
     isSearching_.store(true, std::memory_order_relaxed);
 
+    limits.gameHistory = gameHistory_;
     searchThread_ = std::make_unique<std::thread>(&EngineSession::searchWorker, this, limits);
 }
 

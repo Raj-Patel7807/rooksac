@@ -36,33 +36,41 @@ struct SearchContext {
     // Active search options for this invocation.
     SearchOptions options;
 
-    // Search-path position history for repetition detection.
-    // Stack-allocated array of Zobrist keys along the current search branch.
-    static constexpr std::size_t kMaxPathPlies = 256;
+    // Zobrist keys of earlier game positions followed by the current search branch.
+    // Invariant: while a node is searched, the last stored key is that node's own key.
+    static constexpr std::size_t kMaxPathPlies = 512;
     std::array<std::uint64_t, kMaxPathPlies> historyPath{};
     std::size_t historyLen = 0;
+    std::size_t droppedKeys = 0;      // pushes beyond capacity, so pops stay balanced
+    std::size_t repetitionFloor = 0;  // oldest index a repetition may match (reset by null moves)
 
     void pushKey(std::uint64_t key) noexcept {
         if (historyLen < kMaxPathPlies) {
             historyPath[historyLen++] = key;
+        } else {
+            ++droppedKeys;
         }
     }
 
     void popKey() noexcept {
-        if (historyLen > 0) {
+        if (droppedKeys > 0) {
+            --droppedKeys;
+        } else if (historyLen > 0) {
             --historyLen;
         }
     }
 
-    [[nodiscard]] bool isRepetition(std::uint64_t key, std::uint32_t halfmoveClock) const noexcept {
-        if (historyLen == 0 || halfmoveClock < 2) {
+    /// True if the current node's position occurred earlier with the same side to move,
+    /// no further back than the last irreversible move (halfmove clock) or null move.
+    [[nodiscard]] bool isRepetition(std::uint32_t halfmoveClock) const noexcept {
+        if (droppedKeys > 0 || historyLen < 3) {
             return false;
         }
-        // Positions can only repeat every 2 plies (same side to move).
-        // The halfmove clock bounds how far back irreversible moves occurred.
-        const std::size_t maxLookback = std::min(historyLen, static_cast<std::size_t>(halfmoveClock));
-        for (std::size_t i = 2; i <= maxLookback; i += 2) {
-            if (historyPath[historyLen - i] == key) {
+        const std::size_t current = historyLen - 1;
+        const std::size_t maxLookback =
+            std::min(current - repetitionFloor, static_cast<std::size_t>(halfmoveClock));
+        for (std::size_t back = 2; back <= maxLookback; back += 2) {
+            if (historyPath[current - back] == historyPath[current]) {
                 return true;
             }
         }
@@ -286,7 +294,7 @@ std::int32_t alphaBetaInternal(
     const std::uint64_t hash = position.zobristHash();
 
     // 1. Search-path repetition check (non-root nodes)
-    if (ply > 0 && context && context->isRepetition(hash, position.halfmoveClock())) {
+    if (ply > 0 && context && context->isRepetition(position.halfmoveClock())) {
         return kDrawScore;
     }
 
@@ -362,11 +370,21 @@ std::int32_t alphaBetaInternal(
         if (nonPawnCount >= minPieces && depth >= nmpR + 1) {
             UndoState undo;
             position.makeNullMove(undo);
+            // A null move is not a real move: no repetition may span it.
+            const std::size_t savedFloor = context ? context->repetitionFloor : 0;
+            if (context) {
+                context->pushKey(position.zobristHash());
+                context->repetitionFloor = context->historyLen - 1;
+            }
 
             const std::uint32_t reducedDepth = depth - 1 - nmpR;
             const std::int32_t nullScore = -alphaBetaInternal(
                 position, -beta, -(beta - 1), reducedDepth, ply + 1, stats, evaluator, context);
 
+            if (context) {
+                context->popKey();
+                context->repetitionFloor = savedFloor;
+            }
             position.unmakeNullMove(undo);
 
             if (context && context->aborted) {
@@ -687,7 +705,14 @@ SearchResult search(
         context.deadline = context.startTime + std::chrono::milliseconds(alloc.maximumTimeMs);
     }
 
-    // Initialize root position in search history path
+    // Seed earlier game positions (only those since the last irreversible move can
+    // repeat), then the root position.
+    const std::size_t relevantHistory =
+        std::min({limits.gameHistory.size(), static_cast<std::size_t>(position.halfmoveClock()),
+                  SearchContext::kMaxPathPlies / 2});
+    for (std::size_t i = limits.gameHistory.size() - relevantHistory; i < limits.gameHistory.size(); ++i) {
+        context.pushKey(limits.gameHistory[i]);
+    }
     context.pushKey(position.zobristHash());
 
     SearchResult lastCompletedResult;

@@ -10,6 +10,7 @@
 #include "rooksac/position.hpp"
 #include "rooksac/search.hpp"
 #include "rooksac/see.hpp"
+#include "rooksac/uci.hpp"
 
 namespace {
 
@@ -348,9 +349,9 @@ void testAlphaBetaFailLowFailHighExact() {
 
 void testCheckEvasionsAndPromotions() {
     // 1. Check evasion: White king on e1 is in check by Black rook on e8.
-    // FEN: 4r3/8/8/8/8/8/8/4K3 w - - 0 1
+    // FEN: 1k2r3/8/8/8/8/8/8/4K3 w - - 0 1
     // King must move to d1, d2, f1, or f2.
-    auto checkOpt = Position::fromFen("4r3/8/8/8/8/8/8/4K3 w - - 0 1");
+    auto checkOpt = Position::fromFen("1k2r3/8/8/8/8/8/8/4K3 w - - 0 1");
     require(checkOpt.hasValue(), "Check evasion FEN parses");
     auto checkPos = *checkOpt;
 
@@ -870,34 +871,37 @@ void testNullMovePruningSafety() {
 }
 
 void testSearchPathRepetitionDetection() {
-    // 1. Position where White is completely winning (+900 queen up),
-    // but the only way to avoid 3-fold repetition is to play a winning move.
-    // Or simpler: White can repeat moves (e.g. Nf3-g1-f3) or play winning move.
-    // If repetition returns 0 (kDrawScore), a winning engine will strictly avoid repeating!
-    // FEN: White has Queen and King, Black has King:
-    auto posOpt = Position::fromFen("4k3/8/8/8/8/8/8/4K2Q w - - 0 1");
-    require(posOpt.hasValue(), "Repetition test FEN parses");
-    auto pos = *posOpt;
+    // A side a queen up must not be scored as a draw: repetition detection must not
+    // produce false positives in ordinary positions.
+    auto winningOpt = Position::fromFen("4k3/8/8/8/8/8/8/4K2Q w - - 0 1");
+    require(winningOpt.hasValue(), "Repetition test FEN parses");
+    auto winning = *winningOpt;
+    const auto winningRes = search::search(winning, search::SearchLimits(4));
+    require(winningRes.score > 500, "Winning position does not evaluate to draw");
 
-    // Simulate move sequence into repeated position along search path:
-    // 1. Qh8+ Ke7 2. Qh1 Ke8 3. Qh8+ Ke7
-    // Verify that repeating position evaluates to kDrawScore in search
+    // Black is a queen down. The game so far is 1...Nf6 2.Nf3 Ng8 3.Ng1, so the root
+    // position has occurred before. Replying 3...Nf6 recreates an earlier position
+    // (White to move), which must be scored as a draw and therefore be preferred.
+    auto rootOpt = Position::fromFen("rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1");
+    require(rootOpt.hasValue(), "Game history FEN parses");
+    auto root = *rootOpt;
     search::SearchLimits limits(4);
-    auto res = search::search(pos, limits);
-    require(res.bestMove.has_value(), "Search finds move");
-    // Engine with a queen up should score heavily positive, not draw
-    require(res.score > 500, "Winning position does not evaluate to draw");
+    for (const char* uci : {"g8f6", "g1f3", "f6g8", "f3g1"}) {
+        limits.gameHistory.push_back(root.zobristHash());
+        const auto move = uci::parseMove(root, uci);
+        require(move.has_value(), "Game history move parses");
+        UndoState undo;
+        require(root.makeMove(*move, undo), "Game history move is legal");
+    }
 
-    // 2. Direct cycle fixture:
-    // White king on e1, Black king on e8.
-    // White plays Ke1-e2, Black Ke8-e7, White Ke2-e1, Black Ke7-e8 (cycle).
-    auto cyclePosOpt = Position::fromFen("4k3/8/8/8/8/8/8/4K3 w - - 0 1");
-    require(cyclePosOpt.hasValue(), "Cycle FEN parses");
-    auto cyclePos = *cyclePosOpt;
+    const auto noHistoryLimits = search::SearchLimits(4);
+    const auto withoutHistory = search::search(root, noHistoryLimits);
+    require(withoutHistory.score < -500, "Queen-down side scores as losing without game history");
 
-    search::SearchLimits depthLimits(4);
-    auto cycleRes = search::search(cyclePos, depthLimits);
-    require(cycleRes.score == search::kDrawScore, "K vs K with repetition path evaluates to kDrawScore");
+    const auto withHistory = search::search(root, limits);
+    require(withHistory.score == search::kDrawScore, "Repeating an earlier game position scores as a draw");
+    require(withHistory.bestMove.has_value() && uci::formatMove(*withHistory.bestMove) == "g8f6",
+            "Losing side chooses the repeating move");
 }
 
 void testQuiescenceBoundaryEvasionScoring() {
@@ -943,7 +947,7 @@ void testPvLegalityAndCompletedIterations() {
     const char* positions[] = {
         Position::kStartPositionFen.data(),
         "r1bqk2r/pppp1ppp/2n5/4p3/1b1Pn3/2N2N2/PPP1PPPP/R1BQKB1R w KQkq - 2 6",
-        "4r3/8/8/8/8/8/8/4K3 w - - 0 1",
+        "1k2r3/8/8/8/8/8/8/4K3 w - - 0 1",
         "3r4/4P3/8/8/3q4/5N2/8/4K2k w - - 0 1"
     };
 
@@ -1056,8 +1060,8 @@ void testAspirationFailLowFailHighRecovery() {
 
 void testSeeCalculationAndPruning() {
     // 1. Hanging piece capture: White Queen takes undefended Black Rook
-    // FEN: 4k3/8/8/3r4/8/8/8/3Q4 w - - 0 1
-    auto hangingOpt = Position::fromFen("4k3/8/8/3r4/8/8/8/3Q4 w - - 0 1");
+    // FEN: 4k3/8/8/3r4/8/8/8/3Q3K w - - 0 1
+    auto hangingOpt = Position::fromFen("4k3/8/8/3r4/8/8/8/3Q3K w - - 0 1");
     require(hangingOpt.hasValue(), "Hanging Rook FEN parses");
     auto qTakesR = Move::create(Square::D1, Square::D5);
     require(qTakesR.has_value(), "Qxd5 move creates");
@@ -1065,8 +1069,8 @@ void testSeeCalculationAndPruning() {
     require(search::seeGe(*hangingOpt, *qTakesR, 0), "Qxd5 is winning/equal capture");
 
     // 2. Bad capture: White Queen takes defended Black Pawn (defended by Black Rook on d8)
-    // FEN: 3rk3/8/8/3p4/8/8/8/3Q4 w - - 0 1
-    auto badCapOpt = Position::fromFen("3rk3/8/8/3p4/8/8/8/3Q4 w - - 0 1");
+    // FEN: 3rk3/8/8/3p4/8/8/8/3Q3K w - - 0 1
+    auto badCapOpt = Position::fromFen("3rk3/8/8/3p4/8/8/8/3Q3K w - - 0 1");
     require(badCapOpt.hasValue(), "Defended Pawn FEN parses");
     auto qTakesP = Move::create(Square::D1, Square::D5);
     require(qTakesP.has_value(), "Qxd5 move creates");

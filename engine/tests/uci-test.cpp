@@ -360,12 +360,47 @@ void testUciNeuralConfigurationAndOptions() {
 
 }  // namespace
 
+void testPositionCommandIsTransactional() {
+    std::istringstream in;
+    std::ostringstream out;
+    std::ostringstream err;
+    uci::EngineSession session(in, out, err);
+
+    session.processCommand("position startpos moves e2e4");
+    const std::string before = session.currentPosition().toFen();
+    // The second move is illegal: the whole command must be rejected, not half-applied.
+    session.processCommand("position startpos moves d2d4 d2d4");
+    require(session.currentPosition().toFen() == before, "Rejected position command leaves position unchanged");
+    session.processCommand("position fen not_a_fen moves e2e4");
+    require(session.currentPosition().toFen() == before, "Invalid FEN leaves position unchanged");
+}
+
+void testGameHistoryRepetitionThroughUci() {
+    // Black is a queen down; after 1...Nf6 2.Nf3 Ng8 3.Ng1, replying 3...Nf6 repeats an
+    // earlier game position, so the engine should take the draw.
+    std::istringstream in;
+    std::ostringstream out;
+    std::ostringstream err;
+    uci::EngineSession session(in, out, err);
+
+    session.processCommand(
+        "position fen rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1 moves g8f6 g1f3 f6g8 f3g1");
+    session.processCommand("go depth 4");
+    session.joinSearch();
+
+    const std::string output = out.str();
+    require(output.find("bestmove g8f6") != std::string::npos, "Engine repeats the earlier position when losing");
+    require(output.find("depth 4 score cp 0 ") != std::string::npos, "Repetition is reported as a draw score");
+}
+
 int main() {
     testMoveFormattingAndParsing();
     testUciHandshakeAndReady();
     testPositionStartposAndMoves();
     testPositionFenAndMoves();
     testMalformedInputHandling();
+    testPositionCommandIsTransactional();
+    testGameHistoryRepetitionThroughUci();
     testGoDepthAndBestMove();
     testGoMovetimeAndClock();
     testNumericParsingRobustness();

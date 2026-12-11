@@ -28,7 +28,7 @@ RookSac is a computational chess system comprising:
     - Stalemate: King not in check and zero legal moves (`kDrawScore = 0`).
     - Fifty-Move Rule: `halfmoveClock >= 100` (`kDrawScore`). Checkmate strictly takes precedence.
     - Insufficient Material: Dead positions ($K$ vs $K$, $K+B$ vs $K$, $K+N$ vs $K$, same-color $K+B$ vs $K+B$) detected via `eval::hasInsufficientMaterial()`.
-    - Search-Path Repetition: Ancestor path cycle detection (`historyPath`) within active alpha-beta branches.
+    - Repetition: a node whose position already occurred with the same side to move, since the last irreversible move, scores as a draw. The search sees both its own path and the game history passed in `SearchLimits::gameHistory` (filled by UCI `position ... moves`). Positions on either side of a null move are never compared. `evaluateGameState` does not adjudicate threefold repetition; the GUI or match runner does that.
 
 ### 2.3 Search Architecture (`rooksac::search`)
 
