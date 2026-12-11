@@ -73,6 +73,8 @@ class TestDockerConfigSmoke(unittest.TestCase):
         self.assertIn("FROM nginx:1.27.4-alpine3.21-slim AS runtime", content)
         self.assertIn("USER nginx", content)
         self.assertIn("HEALTHCHECK", content)
+        # localhost resolves to ::1 in the image, but nginx listens on IPv4 only.
+        self.assertIn("http://127.0.0.1:8080/", content)
 
     def test_dockerignore_coverage(self):
         dockerignore_path = os.path.join(REPO_ROOT, ".dockerignore")
