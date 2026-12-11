@@ -1,50 +1,34 @@
 import React from "react";
+import { formatScore } from "../../game/engine";
+import type { WhiteScore } from "../../game/engine";
 
 export interface EvalBarProps {
-    scoreCp?: number | null; // centipawns from White's perspective
+    /** Score from White's point of view, or null when there is no evaluation. */
+    score: WhiteScore | null;
     orientation?: "white" | "black";
 }
 
-export const EvalBar: React.FC<EvalBarProps> = ({
-    scoreCp = 0,
-    orientation = "white",
-}) => {
-    const cp = scoreCp ?? 0;
-    // Map centipawns (-1000 to +1000) into a percentage (0% to 100% white share)
-    // Win probability sigmoid: 1 / (1 + 10^(-cp / 400))
-    const winProb = 1 / (1 + Math.pow(10, -cp / 400));
-    const whitePercent = Math.min(100, Math.max(0, Math.round(winProb * 100)));
-    const blackPercent = 100 - whitePercent;
-
-    const displayWhite = orientation === "white" ? whitePercent : blackPercent;
-    const displayBlack = 100 - displayWhite;
-
-    const formattedScore =
-        cp > 0 ? `+${(cp / 100).toFixed(2)}` : `${(cp / 100).toFixed(2)}`;
+/** Vertical evaluation bar; the white share follows a logistic curve of the centipawn score. */
+export const EvalBar: React.FC<EvalBarProps> = ({ score, orientation = "white" }) => {
+    let whiteShare = 50;
+    if (score?.mate != null) whiteShare = score.mate > 0 ? 100 : 0;
+    else if (score?.cp != null) whiteShare = Math.round(100 / (1 + Math.pow(10, -score.cp / 400)));
+    const text = score ? formatScore(score) : "—";
+    const whiteOnBottom = orientation === "white";
 
     return (
         <div
-            className="flex flex-col items-center w-8 h-full min-h-[300px] bg-zinc-800 rounded overflow-hidden border border-zinc-700 select-none relative"
-            aria-label={`Evaluation: ${formattedScore}`}
-            title={`Evaluation: ${formattedScore} cp`}
+            role="meter"
+            aria-label={`Evaluation: ${text}`}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={whiteShare}
+            className={`relative flex w-6 shrink-0 self-stretch overflow-hidden rounded-sm border border-stone-700 bg-stone-950 ${whiteOnBottom ? "flex-col-reverse" : "flex-col"}`}
         >
-            {/* Black's bar on top if white oriented */}
-            <div
-                className="w-full bg-zinc-950 transition-all duration-300"
-                style={{
-                    height: `${orientation === "white" ? displayBlack : displayWhite}%`,
-                }}
-            />
-            {/* White's bar on bottom if white oriented */}
-            <div
-                className="w-full bg-zinc-200 transition-all duration-300"
-                style={{
-                    height: `${orientation === "white" ? displayWhite : displayBlack}%`,
-                }}
-            />
-            <div className="absolute inset-x-0 bottom-2 text-center text-[10px] font-mono font-bold text-zinc-900 bg-white/70 rounded px-0.5 mx-1">
-                {formattedScore}
-            </div>
+            <div className="w-full bg-stone-200 transition-[height] duration-300" style={{ height: `${whiteShare}%` }} />
+            <span className="absolute inset-x-0 top-1/2 -translate-y-1/2 text-center font-mono text-[10px] font-semibold text-amber-300 mix-blend-difference">
+                {text}
+            </span>
         </div>
     );
 };

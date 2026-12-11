@@ -3,7 +3,7 @@ import {
     sanitizeUrl,
     httpToWsUrl,
     getApiBaseUrl,
-    getWsBaseUrl,
+    getAnalysisSocketUrl,
 } from "../config/env";
 
 describe("env configuration helper", () => {
@@ -49,28 +49,32 @@ describe("env configuration helper", () => {
         expect(getApiBaseUrl()).toBe("https://rooksac-api.onrender.com/api/v1");
     });
 
-    it("derives WS URL from VITE_WS_BASE_URL when explicitly set", () => {
+    it("uses VITE_WS_BASE_URL as the complete analysis socket URL", () => {
         (import.meta.env as any).VITE_WS_BASE_URL =
-            "wss://rooksac-api.onrender.com/ws";
-        expect(getWsBaseUrl()).toBe("wss://rooksac-api.onrender.com/ws");
-    });
-
-    it("derives WS URL from VITE_API_BASE_URL when VITE_WS_BASE_URL is absent", () => {
-        (import.meta.env as any).VITE_API_BASE_URL =
-            "https://rooksac-api.onrender.com";
-        expect(getWsBaseUrl("/ws")).toBe(
-            "wss://rooksac-api.onrender.com/ws",
+            "wss://rooksac-api.onrender.com/api/v1/ws/analysis/";
+        expect(getAnalysisSocketUrl()).toBe(
+            "wss://rooksac-api.onrender.com/api/v1/ws/analysis",
         );
     });
 
-    it("constructs correct browser fallback URL when window.location is defined", () => {
+    it("derives the socket URL from VITE_API_BASE_URL", () => {
+        (import.meta.env as any).VITE_API_BASE_URL =
+            "https://rooksac-api.onrender.com/api/v1";
+        expect(getAnalysisSocketUrl()).toBe(
+            "wss://rooksac-api.onrender.com/api/v1/ws/analysis",
+        );
+    });
+
+    it("resolves a relative API base against the page host", () => {
         const originalLocation = window.location;
         try {
             // @ts-ignore
             delete window.location;
             // @ts-ignore
-            window.location = new URL("https://rooksac.vercel.app/play");
-            expect(getWsBaseUrl("/ws")).toBe("wss://rooksac.vercel.app/ws");
+            window.location = new URL("https://rooksac.example/play");
+            expect(getAnalysisSocketUrl()).toBe(
+                "wss://rooksac.example/api/v1/ws/analysis",
+            );
         } finally {
             // @ts-ignore
             window.location = originalLocation;

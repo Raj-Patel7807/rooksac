@@ -2,7 +2,7 @@
  * Environment configuration for RookSac Frontend.
  *
  * Provides typed access to backend API and WebSocket endpoints:
- * - In local development (Vite dev server), relative URLs (/api/v1, /ws) route
+ * - In local development (Vite dev server), relative URLs (/api/v1) route
  *   through Vite's proxy to the local backend.
  * - In production (e.g. Vercel deployment), VITE_API_BASE_URL and VITE_WS_BASE_URL
  *   allow targeting remote backends (e.g. Render).
@@ -51,40 +51,26 @@ export function getApiBaseUrl(): string {
 }
 
 /**
- * Resolves the WebSocket URL for live telemetry/analysis.
- * - If VITE_WS_BASE_URL is set, uses it directly (e.g. wss://rooksac-api.onrender.com/ws).
- * - Otherwise, if VITE_API_BASE_URL is set, derives the WS endpoint from it.
- * - Otherwise, in browser environment, derives from window.location (ws:// or wss://).
- * - Falls back to relative/localhost ws endpoint.
+ * Resolves the URL of the live-analysis WebSocket (`/api/v1/ws/analysis`).
+ * - VITE_WS_BASE_URL, if set, is used as the complete socket URL.
+ * - Otherwise it is derived from the API base URL (http -> ws, https -> wss).
+ * - A relative API base resolves against the page's host, which works with the Vite
+ *   dev proxy and a same-origin reverse proxy.
  */
-export function getWsBaseUrl(path: string = "/ws"): string {
+export function getAnalysisSocketUrl(): string {
     const customWs = import.meta.env?.VITE_WS_BASE_URL;
     if (customWs && typeof customWs === "string" && customWs.trim().length > 0) {
-        const base = sanitizeUrl(customWs.trim());
-        const cleanPath = path.startsWith("/") ? path : `/${path}`;
-        // If customWs already contains the path suffix, don't duplicate
-        if (base.endsWith(cleanPath)) {
-            return base;
-        }
-        return `${base}${cleanPath}`;
+        return sanitizeUrl(customWs.trim());
     }
-
-    const customApi = import.meta.env?.VITE_API_BASE_URL;
-    if (customApi && typeof customApi === "string" && customApi.trim().length > 0) {
-        const wsOrigin = httpToWsUrl(sanitizeUrl(customApi.trim()));
-        const cleanPath = path.startsWith("/") ? path : `/${path}`;
-        return `${wsOrigin}${cleanPath}`;
+    const api = getApiBaseUrl();
+    if (/^https?:\/\//.test(api)) {
+        return `${httpToWsUrl(api)}/ws/analysis`;
     }
-
-    // Browser environment fallback (same host reverse proxy e.g. Docker/Nginx or Vite proxy)
     if (typeof window !== "undefined" && window.location) {
         const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-        const host = window.location.host;
-        const cleanPath = path.startsWith("/") ? path : `/${path}`;
-        return `${protocol}//${host}${cleanPath}`;
+        return `${protocol}//${window.location.host}${api}/ws/analysis`;
     }
-
-    return `ws://localhost:8000${path.startsWith("/") ? path : `/${path}`}`;
+    return `ws://localhost:8000${api}/ws/analysis`;
 }
 
 export const envConfig: EnvConfig = {
@@ -92,7 +78,7 @@ export const envConfig: EnvConfig = {
         return getApiBaseUrl();
     },
     get wsBaseUrl() {
-        return getWsBaseUrl();
+        return getAnalysisSocketUrl();
     },
     isDev: Boolean(import.meta.env?.DEV),
     isProd: Boolean(import.meta.env?.PROD),
