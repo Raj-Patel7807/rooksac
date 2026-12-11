@@ -186,6 +186,12 @@ rooksac_configure_warnings(rooksac_tactical_test)
 rooksac_configure_sanitizers(rooksac_tactical_test)
 rooksac_configure_clang_tidy(rooksac_tactical_test)
 
+# Tests that read repository data files locate them from the source tree, so they
+# work regardless of where the build directory is.
+foreach(data_test rooksac_neural_eval_test rooksac_tactical_test rooksac_uci_test)
+    target_compile_definitions(${data_test} PRIVATE ROOKSAC_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+endforeach()
+
 if(BUILD_TESTING)
     add_test(NAME rooksac.build-smoke COMMAND rooksac_build_smoke_test)
     add_test(NAME rooksac.core-types COMMAND rooksac_core_types_test)

@@ -1,6 +1,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -13,6 +14,17 @@
 #include "rooksac/search.hpp"
 
 namespace {
+
+std::string sourcePath(const std::string& relative) {
+    return std::string(ROOKSAC_SOURCE_DIR) + "/" + relative;
+}
+
+// Locally exported test model; model files are not committed, so tests that need it skip.
+const std::string kTestModelPath = sourcePath("research/checkpoints/model_test.rks");
+
+std::string tempPath(const std::string& name) {
+    return (std::filesystem::temp_directory_path() / ("rooksac_" + name)).string();
+}
 
 using namespace rooksac;
 using namespace rooksac::neural;
@@ -41,10 +53,7 @@ void testFeatureEncodingDimensionsAndPlanes() {
 }
 
 void testGoldenPositionEncodingsMatchPython() {
-    std::ifstream file("research/tests/golden_tensors.json");
-    if (!file.is_open()) {
-        file.open("../research/tests/golden_tensors.json");
-    }
+    std::ifstream file(sourcePath("research/tests/golden_tensors.json"));
     require(file.is_open(), "golden_tensors.json file opens");
 
     std::stringstream buffer;
@@ -208,15 +217,15 @@ void testModelFormatRejectionAndIntegrityChecks() {
 
     // 1. Test truncated file rejection
     {
-        std::ofstream out("build/test_truncated.rks", std::ios::binary);
+        std::ofstream out(tempPath("test_truncated.rks"), std::ios::binary);
         out.write("ROOKSAC2", 8);
         out.close();
-        require(!evaluator.loadModel("build/test_truncated.rks", false), "Truncated header rejected");
+        require(!evaluator.loadModel(tempPath("test_truncated.rks"), false), "Truncated header rejected");
     }
 
     // 2. Test corrupted magic bytes rejection
     {
-        std::ifstream src("research/checkpoints/model_test.rks", std::ios::binary);
+        std::ifstream src(kTestModelPath, std::ios::binary);
         if (src.is_open()) {
             std::vector<char> buffer((std::istreambuf_iterator<char>(src)), std::istreambuf_iterator<char>());
             src.close();
@@ -224,16 +233,16 @@ void testModelFormatRejectionAndIntegrityChecks() {
             buffer[1] = 'A';
             buffer[2] = 'D';
             buffer[3] = '!';
-            std::ofstream out("build/test_bad_magic.rks", std::ios::binary);
+            std::ofstream out(tempPath("test_bad_magic.rks"), std::ios::binary);
             out.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));
             out.close();
-            require(!evaluator.loadModel("build/test_bad_magic.rks", false), "Bad magic rejected");
+            require(!evaluator.loadModel(tempPath("test_bad_magic.rks"), false), "Bad magic rejected");
         }
     }
 
     // 3. Test corrupted SHA-256 checksum rejection
     {
-        std::ifstream src("research/checkpoints/model_test.rks", std::ios::binary);
+        std::ifstream src(kTestModelPath, std::ios::binary);
         if (src.is_open()) {
             std::vector<char> buffer((std::istreambuf_iterator<char>(src)), std::istreambuf_iterator<char>());
             src.close();
@@ -241,32 +250,32 @@ void testModelFormatRejectionAndIntegrityChecks() {
             if (buffer.size() > 100) {
                 buffer[80] ^= 0x55;
             }
-            std::ofstream out("build/test_corrupt_weight.rks", std::ios::binary);
+            std::ofstream out(tempPath("test_corrupt_weight.rks"), std::ios::binary);
             out.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));
             out.close();
-            require(!evaluator.loadModel("build/test_corrupt_weight.rks", false), "Corrupted weight checksum mismatch rejected");
+            require(!evaluator.loadModel(tempPath("test_corrupt_weight.rks"), false), "Corrupted weight checksum mismatch rejected");
         }
     }
 
     // 4. Test trailing unexpected payload rejection
     {
-        std::ifstream src("research/checkpoints/model_test.rks", std::ios::binary);
+        std::ifstream src(kTestModelPath, std::ios::binary);
         if (src.is_open()) {
             std::vector<char> buffer((std::istreambuf_iterator<char>(src)), std::istreambuf_iterator<char>());
             src.close();
             buffer.push_back('X');
             buffer.push_back('Y');
             buffer.push_back('Z');
-            std::ofstream out("build/test_trailing_bytes.rks", std::ios::binary);
+            std::ofstream out(tempPath("test_trailing_bytes.rks"), std::ios::binary);
             out.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));
             out.close();
-            require(!evaluator.loadModel("build/test_trailing_bytes.rks", false), "Trailing payload rejected");
+            require(!evaluator.loadModel(tempPath("test_trailing_bytes.rks"), false), "Trailing payload rejected");
         }
     }
 }
 
 void testRealModelInference() {
-    const std::string modelPath = "research/checkpoints/model_test.rks";
+    const std::string modelPath = kTestModelPath;
     std::ifstream f(modelPath, std::ios::binary);
     if (!f.is_open()) {
         std::cout << "Skipping real model inference test: " << modelPath << " not found.\n";

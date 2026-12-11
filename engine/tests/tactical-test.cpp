@@ -30,10 +30,7 @@ struct TacticalEntry {
 
 std::vector<TacticalEntry> loadTacticalSuite(const std::string& path) {
     std::vector<TacticalEntry> entries;
-    std::ifstream file(path);
-    if (!file.is_open()) {
-        file.open("../" + path);
-    }
+    std::ifstream file(std::string(ROOKSAC_SOURCE_DIR) + "/" + path);
     if (!file.is_open()) {
         std::cerr << "Warning: Could not open " << path << '\n';
         return entries;

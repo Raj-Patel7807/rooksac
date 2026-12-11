@@ -319,7 +319,7 @@ void testUciNeuralConfigurationAndOptions() {
     }
 
     // 4. Valid Model Loading and Search in Neural & Hybrid modes
-    const std::string validModel = "research/checkpoints/model_test.rks";
+    const std::string validModel = std::string(ROOKSAC_SOURCE_DIR) + "/research/checkpoints/model_test.rks";
     if (std::ifstream(validModel).good()) {
         std::istringstream in("setoption name ModelPath value " + validModel + "\n"
                               "setoption name EvalMode value Neural\n"
