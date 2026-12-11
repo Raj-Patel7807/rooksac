@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstdlib>
 
 #include "rooksac/attacks.hpp"
 #include "rooksac/bitboard.hpp"
@@ -523,15 +524,64 @@ Score evaluatePiecesAndMobility(const Position& position, const EvalParameters& 
     return score;
 }
 
+Score evaluateEndgame(const Position& position, const EvalParameters& params) noexcept {
+    auto nonPawnMaterial = [&](Color color) {
+        std::int32_t total = 0;
+        for (std::size_t i = 1; i < 5; ++i) {
+            const auto type = static_cast<PieceType>(i + 1);  // pieceValues[0] is the pawn
+            total += static_cast<std::int32_t>(std::popcount(position.pieces(color, type))) *
+                     params.pieceValues[i].eg;
+        }
+        return total;
+    };
+    auto kingSquare = [&](Color color) {
+        return static_cast<Square>(std::countr_zero(position.pieces(color, PieceType::King)));
+    };
+
+    Score score{};
+    if (position.pieces(Color::White, PieceType::King) == 0 ||
+        position.pieces(Color::Black, PieceType::King) == 0) {
+        return score;
+    }
+
+    const std::int32_t whiteMaterial = nonPawnMaterial(Color::White);
+    const std::int32_t blackMaterial = nonPawnMaterial(Color::Black);
+    for (const Color strong : {Color::White, Color::Black}) {
+        const Color weak = (strong == Color::White) ? Color::Black : Color::White;
+        const std::int32_t advantage = (strong == Color::White) ? whiteMaterial - blackMaterial
+                                                                 : blackMaterial - whiteMaterial;
+        if (position.pieces(weak, PieceType::Pawn) != 0 || advantage < params.pieceValues[3].eg) {
+            continue;
+        }
+        const Square weakKing = kingSquare(weak);
+        const Square strongKing = kingSquare(strong);
+        const int wf = static_cast<int>(fileOf(weakKing));
+        const int wr = static_cast<int>(rankOf(weakKing));
+        const int sf = static_cast<int>(fileOf(strongKing));
+        const int sr = static_cast<int>(rankOf(strongKing));
+        // 0 when the defending king is on a centre square, 6 in a corner.
+        const int centreDistance = std::max(3 - wf, wf - 4) + std::max(3 - wr, wr - 4);
+        const int kingDistance = std::abs(wf - sf) + std::abs(wr - sr);
+        const std::int32_t bonus = 10 * centreDistance + 4 * (14 - kingDistance);
+        if (strong == Color::White) {
+            score.eg += bonus;
+        } else {
+            score.eg -= bonus;
+        }
+    }
+    return score;
+}
+
 EvalBreakdown evaluateBreakdown(const Position& position, const EvalParameters& params) noexcept {
     EvalBreakdown b;
     b.materialAndPst = evaluateMaterialAndPST(position, params);
     b.pawns = evaluatePawns(position, params);
     b.kingSafety = evaluateKingSafety(position, params);
     b.piecesAndMobility = evaluatePiecesAndMobility(position, params);
+    b.endgame = evaluateEndgame(position, params);
     b.phase = calculateGamePhase(position);
 
-    const Score totalScore = b.materialAndPst + b.pawns + b.kingSafety + b.piecesAndMobility;
+    const Score totalScore = b.materialAndPst + b.pawns + b.kingSafety + b.piecesAndMobility + b.endgame;
     b.blendedTotal = blendScore(totalScore, b.phase);
     b.sideToMoveScore = (position.sideToMove() == Color::White) ? b.blendedTotal : -b.blendedTotal;
     return b;
@@ -551,6 +601,9 @@ std::int32_t evaluate(const Position& position, const EvalParameters& params) no
 
     // 4. Piece activity and mobility
     totalScore += evaluatePiecesAndMobility(position, params);
+
+    // 5. Endgame technique
+    totalScore += evaluateEndgame(position, params);
 
     // 5. Game phase and tapered interpolation
     const std::int32_t phase = calculateGamePhase(position);

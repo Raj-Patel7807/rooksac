@@ -30,9 +30,11 @@ RookSac implements a modern classical tapered evaluation framework (`rooksac::ev
     - Bishop pair bonus.
     - Rook activity bonuses on open (no pawns) and semi-open (only enemy pawns) files.
     - Safe piece mobility counting legal/pseudo-legal rays avoiding enemy pawn attacks.
-5. **Centralized Tunable Parameters**:
+5. **Endgame Technique (`evaluateEndgame`, endgame component only)**:
+    - Mop-up: when one side has no pawns and is down at least a rook's worth of pieces, the stronger side gains `10 * (defending king's distance from the centre) + 4 * (14 - distance between kings)`. Without it the engine failed to mate KRK from a corner within fifty moves; `rooksac_endgame_test` now plays KQK and KRK out at depth 6 and requires mate.
+6. **Centralized Tunable Parameters**:
     - All weights are encapsulated in `eval::EvalParameters` (`eval_types.hpp`), enabling structured parameter management and future automated tuning.
-6. **Baseline Evaluator Retained**:
+7. **Baseline Evaluator Retained**:
     - `eval::evaluateMaterial()` and `eval::evaluateMaterialSideToMove()` remain available for benchmark testing and baseline agents.
 
 ## Performance and Throughput

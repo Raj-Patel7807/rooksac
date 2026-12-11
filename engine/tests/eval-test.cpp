@@ -224,6 +224,25 @@ void testEvaluationBenchmarkAndThroughput() {
     require(nps > 50'000.0, "Evaluator throughput exceeds 50,000 evals/sec");
 }
 
+void testMopUpTerm() {
+    auto eg = [](const char* fen) {
+        auto pos = Position::fromFen(fen);
+        require(pos.hasValue(), "Mop-up FEN parses");
+        return eval::evaluateEndgame(*pos, eval::defaultParameters()).eg;
+    };
+    require(eg("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1") == 0,
+            "Mop-up is inactive with pawns on both sides");
+    require(eg("8/8/8/3k4/8/8/8/1R2K3 w - - 0 1") > 0, "Mop-up rewards the side with the rook");
+    require(eg("1r2k3/8/8/8/3K4/8/8/8 w - - 0 1") == -eg("8/8/8/3k4/8/8/8/1R2K3 w - - 0 1"),
+            "Mop-up is colour symmetric");
+    require(eg("k7/8/8/8/8/8/8/1R2K3 w - - 0 1") > eg("8/8/8/3k4/8/8/8/1R2K3 w - - 0 1"),
+            "Mop-up prefers the defending king in the corner");
+    require(eg("k7/8/2K5/8/8/8/8/1R6 w - - 0 1") > eg("k7/8/8/8/8/8/8/1R2K3 w - - 0 1"),
+            "Mop-up prefers the attacking king close by");
+    require(eg("8/8/8/3k4/8/8/8/1B2K3 w - - 0 1") == 0, "Mop-up is inactive for a lone minor piece");
+    require(eg("8/8/8/3k4/8/8/8/1R1bK3 w - - 0 1") == 0, "Mop-up is inactive for rook against minor");
+}
+
 }  // namespace
 
 int main() {
@@ -236,6 +255,7 @@ int main() {
     testMaterialBaselineRemainsAvailable();
     testInsufficientMaterialDetection();
     testEvaluationBreakdown();
+    testMopUpTerm();
     testEvaluationBenchmarkAndThroughput();
 
     std::cout << "All classical tapered evaluation tests passed successfully.\n";
