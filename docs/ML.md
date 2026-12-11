@@ -135,7 +135,7 @@ Computed on the test split (at most `evaluate.max_positions` positions): policy 
 ### Troubleshooting
 
 - `Native probe not found`: build it (`cmake --build build --target rooksac_nn_probe`) or set `ROOKSAC_NN_PROBE` to its path.
-- Probe exits with `0xC0000139` on Windows: the MinGW runtime that built the engine must come first on `PATH` (see [DEVELOPMENT.md](../DEVELOPMENT.md)).
+- Probe exits with `0xC0000139` on Windows: the MinGW runtime that built the engine must come first on `PATH` (see [DEVELOPMENT.md](DEVELOPMENT.md)).
 - `different configuration`: the run directory holds results from other settings. Use a new `--output` or `--force`.
 - `Extraction produced no val positions`: the filters or game cap left too few games for the split ratios.
 - Interrupted training: run the same command with `--resume`.
