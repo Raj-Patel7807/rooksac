@@ -392,7 +392,7 @@ void EngineSession::searchWorker(search::SearchLimits limits) {
     // Per-depth callback: emit UCI info lines after each completed iteration.
     const auto searchStart = std::chrono::steady_clock::now();
     const search::DepthCallback infoCallback = [&](std::uint32_t depth, std::int32_t score,
-                                                    std::uint64_t nodes, std::optional<Move> bestMove) {
+                                                    std::uint64_t nodes, const std::vector<Move>& pv) {
         const auto elapsedMs = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - searchStart).count());
@@ -402,8 +402,11 @@ void EngineSession::searchWorker(search::SearchLimits limits) {
              << " nodes " << nodes
              << " nps " << nps
              << " time " << elapsedMs;
-        if (bestMove.has_value()) {
-            out_ << " pv " << formatMove(*bestMove);
+        if (!pv.empty()) {
+            out_ << " pv";
+            for (const Move move : pv) {
+                out_ << ' ' << formatMove(move);
+            }
         }
         out_ << '\n';
         out_.flush();

@@ -537,6 +537,39 @@ std::int32_t alphaBetaInternal(
 
 }  // namespace
 
+/// Follows best moves stored in the transposition table from the root, keeping only legal
+/// moves and stopping at a repeated position, so the line is always playable.
+std::vector<Move> extractPv(Position& position, const tt::TranspositionTable* ttable, Move firstMove) {
+    constexpr std::size_t kMaxPvLength = 32;
+    std::vector<Move> pv{firstMove};
+    std::vector<UndoState> undos(1);
+    std::vector<std::uint64_t> seen{position.zobristHash()};
+
+    (void)position.makeMove(firstMove, undos.back());
+    while (ttable != nullptr && pv.size() < kMaxPvLength) {
+        if (std::find(seen.begin(), seen.end(), position.zobristHash()) != seen.end()) {
+            break;
+        }
+        seen.push_back(position.zobristHash());
+        const auto probe = ttable->probe(position.zobristHash(), 0);
+        if (!probe.hit || !probe.move.has_value()) {
+            break;
+        }
+        MoveList legal;
+        movegen::generateLegalMoves(position, legal);
+        if (!legal.contains(*probe.move)) {
+            break;
+        }
+        pv.push_back(*probe.move);
+        undos.emplace_back();
+        (void)position.makeMove(pv.back(), undos.back());
+    }
+    for (std::size_t i = pv.size(); i-- > 0;) {
+        position.unmakeMove(pv[i], undos[i]);
+    }
+    return pv;
+}
+
 // ─── Public API ───────────────────────────────────────────────────────────────
 
 std::int32_t quiescence(
@@ -834,37 +867,17 @@ SearchResult search(
                 break;
             }
 
-            // Aspiration window result analysis with progressive widening:
-            // - Fail-low (score <= aspirationAlpha): widen low side, double delta
-            // - Fail-high (score >= aspirationBeta): widen high side, double delta
-            // - Two consecutive failures: fall back to full window
-            // - Within window: done
-            if (options.aspirationWindows && currentDepth >= 2 &&
-                aspirationAlpha != -kInfinity && aspirationBeta != kInfinity) {
-                if (iterationBestScore <= aspirationAlpha) {
-                    // Fail-low: widen downward progressively
-                    aspirationDelta *= 2;
-                    aspirationAlpha = aspirationAlpha - aspirationDelta;
-                    if (aspirationAlpha < -kInfinity / 2) {
-                        aspirationAlpha = -kInfinity;
-                    }
-                    // If we've already opened the window fully, stop re-searching
-                    if (aspirationAlpha == -kInfinity) {
-                        aspirationDone = true;
-                    }
-                } else if (iterationBestScore >= aspirationBeta) {
-                    // Fail-high: widen upward progressively
-                    aspirationDelta *= 2;
-                    aspirationBeta = aspirationBeta + aspirationDelta;
-                    if (aspirationBeta > kInfinity / 2) {
-                        aspirationBeta = kInfinity;
-                    }
-                    if (aspirationBeta == kInfinity) {
-                        aspirationDone = true;
-                    }
-                } else {
-                    aspirationDone = true;
-                }
+            // Aspiration window result: a score on or outside a finite bound is only a bound,
+            // so widen that side (doubling the step, eventually to infinity) and search again.
+            // The iteration is accepted only once the score lies strictly inside the window.
+            if (iterationBestScore <= aspirationAlpha && aspirationAlpha > -kInfinity) {
+                aspirationDelta *= 2;
+                aspirationAlpha = (aspirationAlpha - aspirationDelta < -kInfinity / 2)
+                                      ? -kInfinity : aspirationAlpha - aspirationDelta;
+            } else if (iterationBestScore >= aspirationBeta && aspirationBeta < kInfinity) {
+                aspirationDelta *= 2;
+                aspirationBeta = (aspirationBeta + aspirationDelta > kInfinity / 2)
+                                     ? kInfinity : aspirationBeta + aspirationDelta;
             } else {
                 aspirationDone = true;
             }
@@ -877,6 +890,7 @@ SearchResult search(
 
         // Iteration fully completed: update lastCompletedResult
         lastCompletedResult.bestMove     = iterationBestMove;
+        lastCompletedResult.pv           = extractPv(position, ttable, *iterationBestMove);
         lastCompletedResult.score        = iterationBestScore;
         lastCompletedResult.completedDepth = currentDepth;
         pvMove = iterationBestMove;
@@ -884,7 +898,7 @@ SearchResult search(
         // Notify caller of completed iteration (e.g. to emit UCI info lines)
         if (depthCallback) {
             (*depthCallback)(currentDepth, iterationBestScore,
-                             lastCompletedResult.stats.nodes, iterationBestMove);
+                             lastCompletedResult.stats.nodes, lastCompletedResult.pv);
         }
 
         // Store root position in TT

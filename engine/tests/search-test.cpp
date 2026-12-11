@@ -1056,6 +1056,30 @@ void testAspirationFailLowFailHighRecovery() {
     MoveList legals;
     movegen::generateLegalMoves(pos, legals);
     require(legals.contains(*res.bestMove), "Recovered move is strictly legal");
+
+    // Aspiration windows only change how the root is searched, so with every other feature
+    // off the result must equal plain alpha-beta. Includes a mate (window must widen to
+    // infinity and be searched again) and a large material swing (fail-low then fail-high).
+    const char* fens[] = {
+        "6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1",                                       // back-rank mate
+        "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4",   // Qxf7#
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",  // Kiwipete
+        "4k3/8/8/3q4/8/8/3R4/3RK3 w - - 0 1",                                      // wins the queen
+    };
+    for (const char* fen : fens) {
+        auto posOpt = Position::fromFen(fen);
+        require(posOpt.hasValue(), "Aspiration parity FEN parses");
+        auto p = *posOpt;
+        search::SearchOptions plain = search::SearchOptions::vanilla();
+        search::SearchOptions narrow = plain;
+        narrow.aspirationWindows = true;
+        narrow.aspirationDelta = 5;
+        const auto plainRes = search::search(p, search::SearchLimits(4), [](const Position& q) { return eval::evaluateSideToMove(q); },
+                                             nullptr, nullptr, plain);
+        const auto narrowRes = search::search(p, search::SearchLimits(4), [](const Position& q) { return eval::evaluateSideToMove(q); },
+                                              nullptr, nullptr, narrow);
+        require(narrowRes.score == plainRes.score, "Aspiration windows return the exact full-window score");
+    }
 }
 
 void testSeeCalculationAndPruning() {
