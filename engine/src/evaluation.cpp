@@ -26,6 +26,10 @@ constexpr std::int32_t kBishopPhase = 1;
 constexpr std::int32_t kRookPhase = 2;
 constexpr std::int32_t kQueenPhase = 4;
 
+// Endgame passed-pawn terms (endgame component only).
+constexpr std::int32_t kUnstoppablePasser = 400;
+constexpr std::int32_t kRookBehindPasser = 20;
+
 EvalParameters initDefaultParameters() noexcept {
     EvalParameters p;
 
@@ -567,6 +571,80 @@ Score evaluateEndgame(const Position& position, const EvalParameters& params) no
             score.eg += bonus;
         } else {
             score.eg -= bonus;
+        }
+    }
+
+    // Passed pawns in the endgame: how close each king is to the pawn's path, whether a bare king
+    // can still catch the pawn (rule of the square), and a rook supporting it from behind.
+    auto distance = [](int f1, int r1, int f2, int r2) {
+        return std::max(std::abs(f1 - f2), std::abs(r1 - r2));
+    };
+    for (const Color us : {Color::White, Color::Black}) {
+        const Color them = (us == Color::White) ? Color::Black : Color::White;
+        const Bitboard theirPawns = position.pieces(them, PieceType::Pawn);
+        const Bitboard ourRooks = position.pieces(us, PieceType::Rook);
+        const bool theyHavePieces = ((us == Color::White) ? blackMaterial : whiteMaterial) > 0;
+        const int dir = (us == Color::White) ? 1 : -1;
+        const int promotionRank = (us == Color::White) ? 7 : 0;
+        const Square ourKing = kingSquare(us);
+        const Square theirKing = kingSquare(them);
+        const int okf = static_cast<int>(fileOf(ourKing));
+        const int okr = static_cast<int>(rankOf(ourKing));
+        const int tkf = static_cast<int>(fileOf(theirKing));
+        const int tkr = static_cast<int>(rankOf(theirKing));
+
+        Bitboard pawns = position.pieces(us, PieceType::Pawn);
+        while (pawns != 0) {
+            const Square sq = static_cast<Square>(std::countr_zero(pawns));
+            pawns &= (pawns - 1ULL);
+            const int f = static_cast<int>(fileOf(sq));
+            const int r = static_cast<int>(rankOf(sq));
+
+            Bitboard ahead = 0;   // squares in front of the pawn on its own file
+            Bitboard blockers = 0;  // squares in front on its own and adjacent files
+            for (int rr = r + dir; rr >= 0 && rr < 8; rr += dir) {
+                for (int ff = std::max(0, f - 1); ff <= std::min(7, f + 1); ++ff) {
+                    const Bitboard bit = 1ULL << static_cast<std::uint32_t>(rr * 8 + ff);
+                    blockers |= bit;
+                    if (ff == f) {
+                        ahead |= bit;
+                    }
+                }
+            }
+            if ((theirPawns & blockers) != 0) {
+                continue;
+            }
+
+            const int relativeRank = (us == Color::White) ? r : 7 - r;  // 1..6
+            const int stopRank = r + dir;
+            std::int32_t bonus = 0;
+
+            // Kings near the square in front of the pawn matter more the further it has advanced.
+            const int weight = std::max(0, relativeRank - 2);
+            bonus += weight * (5 * std::min(distance(tkf, tkr, f, stopRank), 5) -
+                               2 * std::min(distance(okf, okr, f, stopRank), 5));
+
+            // Rule of the square: against a bare king, a pawn with a clear path that the king
+            // cannot reach in time will promote.
+            if (!theyHavePieces && (ahead & position.totalOccupancy()) == 0) {
+                const int pawnMoves = std::min(5, 7 - relativeRank);  // a pawn on its start rank may double-push
+                int kingMoves = distance(tkf, tkr, f, promotionRank);
+                if (position.sideToMove() == them) {
+                    --kingMoves;
+                }
+                if (kingMoves > pawnMoves) {
+                    bonus += kUnstoppablePasser;
+                }
+            }
+
+            // A rook behind its own passed pawn supports the advance.
+            const Bitboard behind = (kFileA << static_cast<std::uint32_t>(f)) & ~ahead &
+                                    ~(1ULL << static_cast<std::uint32_t>(squareIndex(sq)));
+            if ((ourRooks & behind) != 0) {
+                bonus += kRookBehindPasser;
+            }
+
+            score.eg += (us == Color::White) ? bonus : -bonus;
         }
     }
     return score;

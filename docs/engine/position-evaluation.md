@@ -32,6 +32,7 @@ RookSac implements a modern classical tapered evaluation framework (`rooksac::ev
     - Safe piece mobility counting legal/pseudo-legal rays avoiding enemy pawn attacks.
 5. **Endgame Technique (`evaluateEndgame`, endgame component only)**:
     - Mop-up: when one side has no pawns and is down at least a rook's worth of pieces, the stronger side gains `10 * (defending king's distance from the centre) + 4 * (14 - distance between kings)`. Without it the engine failed to mate KRK from a corner within fifty moves; `rooksac_endgame_test` now plays KQK and KRK out at depth 6 and requires mate.
+    - Passed pawns: each king is scored by its distance to the square in front of a passed pawn, weighted by how far the pawn has advanced; a pawn that a bare king can no longer catch (rule of the square, counting the defender's tempo and the double push) gains 400; a rook behind its own passed pawn gains 20. The endgame test also requires K+P vs K wins and a pawn race against a bare king to reach a queen.
 6. **Centralized Tunable Parameters**:
     - All weights are encapsulated in `eval::EvalParameters` (`eval_types.hpp`), enabling structured parameter management and future automated tuning.
 7. **Baseline Evaluator Retained**:

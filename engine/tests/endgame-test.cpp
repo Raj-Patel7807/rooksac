@@ -28,15 +28,17 @@ Position parse(const char* fen) {
 
 /// Plays the engine against itself at a fixed depth and returns the final game state.
 /// Fixed depth keeps the game deterministic and independent of machine speed.
+/// Stops early, returning Ongoing, as soon as \p goalReached holds for the current position.
+template <typename Goal>
 GameResult selfPlay(const char* fen, std::uint32_t depth, std::uint32_t maxPlies,
-                    std::uint32_t& pliesPlayed) {
+                    std::uint32_t& pliesPlayed, Goal goalReached) {
     Position position = parse(fen);
     tt::TranspositionTable table(16U * 1024U * 1024U);
     std::vector<std::uint64_t> history;
     pliesPlayed = 0;
     while (pliesPlayed < maxPlies) {
         const GameResult state = movegen::evaluateGameState(position);
-        if (state != GameResult::Ongoing) {
+        if (state != GameResult::Ongoing || goalReached(position)) {
             return state;
         }
         search::SearchLimits limits(depth);
@@ -63,7 +65,7 @@ void testBasicMatesAreConverted() {
     };
     for (const char* fen : positions) {
         std::uint32_t plies = 0;
-        const GameResult result = selfPlay(fen, 6, 99, plies);
+        const GameResult result = selfPlay(fen, 6, 99, plies, [](const Position&) { return false; });
         require(result == GameResult::Checkmate,
                 std::string("mate delivered within fifty moves: ") + fen + " (plies " +
                     std::to_string(plies) + ")");
@@ -71,10 +73,31 @@ void testBasicMatesAreConverted() {
     }
 }
 
+/// Winning pawn endings must reach a queen: king in front of the pawn (key squares), and a pawn
+/// outside the defending king's square (pawn race against a bare king).
+void testWinningPawnEndingsPromote() {
+    const char* positions[] = {
+        "4k3/8/4K3/4P3/8/8/8/8 w - - 0 1",   // K+P vs K, white king on a key square
+        "8/8/8/8/k7/8/7P/7K w - - 0 1",      // pawn outside the square of the black king
+        "8/8/8/2k5/8/4K3/4P3/8 w - - 0 1",   // K+P vs K, king ahead of the pawn, takes the opposition
+    };
+    for (const char* fen : positions) {
+        std::uint32_t plies = 0;
+        const auto whiteQueened = [](const Position& p) {
+            return p.pieces(Color::White, PieceType::Queen) != 0;
+        };
+        const GameResult result = selfPlay(fen, 8, 60, plies, whiteQueened);
+        require(result == GameResult::Ongoing && plies < 60,
+                std::string("winning pawn ending promotes: ") + fen);
+        std::cout << "  promoted after " << plies << " plies: " << fen << '\n';
+    }
+}
+
 }  // namespace
 
 int main() {
     testBasicMatesAreConverted();
+    testWinningPawnEndingsPromote();
     std::cout << "endgame tests passed\n";
     return 0;
 }
