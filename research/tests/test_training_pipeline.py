@@ -11,7 +11,6 @@ Unit and integration tests for dataset-driven training pipeline:
 - NaN loss handling and corrupted shard rejection
 """
 
-import gzip
 import json
 import os
 import tempfile
@@ -22,7 +21,6 @@ from research.nn.dataset import ShardedChessDataset
 from research.nn.train import (
     run_training_pipeline,
     run_smoke_test,
-    load_checkpoint,
     MODEL_SCHEMA_VERSION,
 )
 from tools.pgn_extract import process_pgn

@@ -1,4 +1,4 @@
-/** Request and response shapes of the backend API (see docs/backend/README.md). */
+/** Request and response shapes of the backend API (see docs/ARCHITECTURE.md). */
 
 export interface AnalysisRequest {
     fen: string;

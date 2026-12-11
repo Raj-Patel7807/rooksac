@@ -8,7 +8,8 @@ CTestTestfile.cmake
 /Testing/
 compile_commands.json
 /tmp
-/build-audit
+/build-*/
+/config.mk
 
 # Compiled artifacts
 *.o
@@ -34,8 +35,7 @@ venv/
 *.jsonl.gz
 
 # Checkpoint outputs
-research/checkpoints/*
-!research/checkpoints/policy_value_test_metadata.json
+research/checkpoints/
 research/experiments/*
 
 # Research data: raw Lichess archives, extracted shards and manifests are never committed
@@ -43,6 +43,10 @@ research/data/
 research/runs/
 *.pgn.zst
 !research/tests/fixtures/*.pgn.zst
+
+# Local environment files
+.env
+.env.local
 
 # Editors and operating systems
 .idea/

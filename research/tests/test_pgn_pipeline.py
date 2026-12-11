@@ -12,8 +12,6 @@ Comprehensive tests for the streaming PGN dataset extraction pipeline:
 - Sharded output creation and Dataset loading
 """
 
-import gzip
-import json
 import os
 import tempfile
 import unittest
@@ -22,9 +20,6 @@ from research.nn.dataset import ChessDataset
 from tools.pgn_extract import (
     process_pgn,
     process_single_game,
-    compute_content_hash,
-    split_games,
-    verify_no_leakage,
     GameFilter,
     stream_pgn_games,
 )
@@ -183,8 +178,6 @@ class TestPgnPipeline(unittest.TestCase):
         # Confirm zero leakage across splits
         splits = manifest["splits"]
         train_shards = splits["train"]["shards"]
-        val_shards = splits["val"]["shards"]
-        test_shards = splits["test"]["shards"]
         self.assertTrue(len(train_shards) > 0)
 
         # Test loading via PyTorch ChessDataset

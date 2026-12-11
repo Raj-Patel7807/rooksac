@@ -3,8 +3,9 @@
 ## Supported versions
 
 | Version | Supported |
-| ------- | --------- |
-| 0.1.x   | ✅ Yes    |
+| --- | --- |
+| 1.0.x (release candidates) | Yes |
+| 0.1.x | No |
 
 ## Reporting a vulnerability
 
@@ -31,9 +32,9 @@ Potential concerns include:
 
 - Memory-safety defects in the C++ engine (buffer overruns, use-after-free, undefined behavior).
 - Unsafe parsing of FEN strings, UCI input, or PGN data.
-- Dependency vulnerabilities introduced by `requirements.txt` or `package.json`.
+- Dependency vulnerabilities in `uv.lock` or `app/frontend/package-lock.json`.
 - Build or release integrity (supply-chain risks).
-- Future protocol-handling vulnerabilities.
+- Input handling in the backend API and WebSocket protocol.
 
 ## Response
 

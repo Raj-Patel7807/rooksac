@@ -10,7 +10,7 @@ namespace rooksac {
 /// Pseudo-legal moves follow piece movement rules, board occupancy, captures,
 /// double pawn pushes, en-passant, promotions, and castling rights (empty path),
 /// but do NOT filter moves that leave the king in check.
-/// Full legal move filtering belongs to Sprint 07.
+/// Legal filtering is in legal_movegen.hpp.
 namespace movegen {
 
 /// \brief Generates all pseudo-legal moves for the side to move in the given position.

@@ -8,7 +8,9 @@
 *.swp
 *.swo
 
-# Local build and intermediate artifacts
+# Local notes and build artifacts
+tmp/
+config.mk
 build/
 build-*/
 out/
@@ -29,9 +31,8 @@ venv/
 env/
 
 # Training artifacts, large raw datasets, and temporary experiments
-research/data/*.jsonl
-research/data/*.jsonl.gz
-research/data/shards/
+research/data/
+research/runs/
 research/experiments/
 research/checkpoints/*.pt
 research/checkpoints/smoke_test/

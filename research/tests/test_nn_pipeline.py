@@ -10,7 +10,6 @@ Unit and integration tests for supervised neural network training pipeline:
 - Synthetic end-to-end training and checkpoint reload with metadata
 """
 
-import json
 import os
 import tempfile
 import unittest
@@ -30,9 +29,8 @@ from research.nn.features import (
     index_to_square,
 )
 from research.nn.model import PolicyValueNet
-from research.nn.dataset import ChessDataset
 from research.nn.train import train_model
-from tools.pgn_extract import parse_game, split_dataset, verify_no_split_leakage
+from tools.pgn_extract import split_dataset, verify_no_split_leakage
 
 
 class TestNeuralPipeline(unittest.TestCase):
@@ -216,7 +214,7 @@ class TestNeuralPipeline(unittest.TestCase):
                 {"fen": "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3", "move": ("f1", "b5"), "result": 0.0},
             ]
 
-            meta = train_model(
+            train_model(
                 train_samples=samples[:2],
                 val_samples=samples[2:],
                 epochs=2,

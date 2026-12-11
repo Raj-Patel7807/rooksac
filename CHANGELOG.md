@@ -13,8 +13,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [1.0.0-rc.1] — 2026-12-11
 
 Release candidate. Classical-only: the engine ships without a trained model, and the one real-data
-model produced so far is weaker than classical play. Evidence and the release gate are in
-[docs/releases/v1.0.0-rc.1.md](docs/releases/v1.0.0-rc.1.md).
+model produced so far is weaker than classical play. Verification results are in
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#release-checklist).
 
 ### Engine
 
@@ -49,13 +49,14 @@ model produced so far is weaker than classical play. Evidence and the release ga
 
 ### Documentation
 
-- Release checklist, release notes, third-party notices for bundled dependencies.
+- Documentation consolidated into README, ARCHITECTURE, ENGINE, ML, MODEL_FORMAT, PRD, DECISIONS,
+  DEVELOPMENT and PROVENANCE; release checklist and third-party notices for bundled dependencies.
 
 ---
 
 ## [0.1.0] — 2026-11-03
 
-First complete internal milestone of the RookSac chess engine and web application (not a public release; see `docs/PROJECT_STATUS.md` for verified scope).
+First complete internal milestone of the RookSac chess engine and web application (not a public release).
 
 ### Engine (C++20)
 

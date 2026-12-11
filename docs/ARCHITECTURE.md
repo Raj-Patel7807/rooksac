@@ -1,111 +1,147 @@
-# RookSac — System Architecture & Runtime Data Flow
+# Architecture
 
-## 1. Overview
+RookSac has four parts in one repository. Each can be built and tested on its own.
 
-RookSac is a computational chess system comprising:
+| Part | Path | Language | Role |
+| --- | --- | --- | --- |
+| Engine | `engine/` | C++20 | Rules, search, evaluation, native model inference; a UCI program |
+| ML pipeline | `research/`, `tools/` | Python, PyTorch | Lichess data → trained policy/value network → `.rks` model file |
+| Backend | `app/backend/` | Python, FastAPI | Validates requests and runs a pool of engine processes |
+| Frontend | `app/frontend/` | TypeScript, React 19 | Play against the engine, analyse positions, keep games |
 
-1. **Engine Core (`engine/`)**: A self-contained, dependency-free C++20 chess engine exposing a UCI protocol interface.
-2. **Web Backend (`app/backend/`)**: A FastAPI Python service providing REST and WebSocket endpoints for human-vs-bot games and position analysis by orchestrating the engine via UCI.
-3. **Web Frontend (`app/frontend/`)**: A React / Vite single-page application communicating with the backend over HTTP and WebSockets.
-4. **Research Subsystem (`research/`)**: PyTorch-based neural network model definition, 18-plane feature extraction, training pipeline, and checkpoint utilities for experimental policy-value learning.
+```mermaid
+flowchart LR
+  Browser[React frontend] -->|REST + WebSocket /api/v1| API[FastAPI backend]
+  API -->|UCI over stdin/stdout| Pool[engine worker processes]
+  GUI[Any UCI GUI] -->|UCI| Engine[rooksac]
+  Pool --- Engine
+  Engine --> Search[search + TT] --> Eval[classical or neural eval]
+  Lichess[(Lichess .pgn.zst)] --> Pipeline[research pipeline] -->|.rks file| Eval
+```
 
----
+The one hard rule: **Python is never in the engine's search loop.** The model is trained offline, exported to a binary file and evaluated by C++ code. The engine builds and plays with no Python, network or model.
 
-## 2. Engine Subsystem Architecture (`engine/`)
+## Engine
 
-### 2.1 Core Types & Bitboard Representation
+The engine is a single executable that speaks UCI. Board, move generation, search, evaluation, time management and the UCI session are described in [ENGINE.md](ENGINE.md).
 
-- **Bitboards (`rooksac::Bitboard`)**: 64-bit unsigned integers representing piece occupancy (`rooksac/bitboard.hpp`). Includes rank, file, color, and square bitmasks.
-- **Mailbox & Dual Representation (`rooksac::Position`)**: Maintains 64-element mailbox array alongside `pieceBitboards_` (12 piece types) and `colorOccupancy_` (2 colors) plus `totalOccupancy_`.
-- **Zobrist Hashing (`rooksac::zobrist`)**: 64-bit pseudo-random keys for pieces on squares, side-to-move, 4 castling rights bits, and 8 en-passant file targets. Updated incrementally on `makeMove` / `unmakeMove` and verified against full recomputation.
+The neural evaluator (`neural_evaluator.cpp`):
+- loads a `.rks` file ([MODEL_FORMAT.md](MODEL_FORMAT.md)) and checks its SHA-256 trailer
+- encodes positions into the same 18×8×8 planes as the Python code
+- runs the residual CNN forward pass in plain C++
 
-### 2.2 Move Generation & Rules Validation
+Leaf evaluation uses only the value head. The policy head can reorder legal moves (`UsePolicy`), so it can never produce a move itself. Without a valid model the engine keeps playing on classical evaluation and says so on every search.
 
-- **Pseudo-Legal Move Generation (`rooksac::movegen`)**: Attack tables (precomputed knight, king, pawn attacks; ray attacks for sliding pieces). Generates pseudo-legal captures and quiets.
-- **Full Legal Validation (`rooksac::legal_movegen`)**: `isInCheck`, `isKingInCheck`, `isLegalMove`, and `generateLegalMoves`. Verifies king safety, castling transit squares, and en-passant legality.
-- **Draw & Game Termination Detection**:
-    - Checkmate: King in check and zero legal moves (`-kMateScore + ply`).
-    - Stalemate: King not in check and zero legal moves (`kDrawScore = 0`).
-    - Fifty-Move Rule: `halfmoveClock >= 100` (`kDrawScore`). Checkmate strictly takes precedence.
-    - Insufficient Material: Dead positions ($K$ vs $K$, $K+B$ vs $K$, $K+N$ vs $K$, same-color $K+B$ vs $K+B$) detected via `eval::hasInsufficientMaterial()`.
-    - Repetition: a node whose position already occurred with the same side to move, since the last irreversible move, scores as a draw. The search sees both its own path and the game history passed in `SearchLimits::gameHistory` (filled by UCI `position ... moves`). Positions on either side of a null move are never compared. `evaluateGameState` does not adjudicate threefold repetition; the GUI or match runner does that.
+## ML pipeline
 
-### 2.3 Search Architecture (`rooksac::search`)
+`python -m research.pipeline run` runs these stages in order. Each stage writes into a run directory and records a fingerprint of its inputs and configuration, so a rerun skips finished stages and `--resume` continues training.
 
-- **Iterative Deepening**: Root search iterates from depth 1 up to maximum requested depth or time limit.
-- **Principal Variation Search (PVS)**: Searches first move with full window; subsequent moves with null window `[-(alpha+1), -alpha]`, re-searching with full window on fail-high.
-- **Aspiration Windows**: Narrow search window centered on the previous iteration's score (`[score - delta, score + delta]`) with progressive doubling on fail-low/fail-high.
-- **Pruning & Heuristics**:
-    - Null-Move Pruning (NMP): Evaluates passing turn when not in check and non-pawn material exists.
-    - Late Move Reductions (LMR): Depth-scaled reductions for late quiet moves.
-    - Quiescence Search: Tactical captures ordered by MVV-LVA; in-check evasion search at depth boundary.
-    - Killer Heuristic & History Heuristic: Prioritizes quiet moves that caused cutoffs.
-- **Transposition Table (`rooksac::tt::TranspositionTable`)**:
-    - 16-byte packed entries: 64-bit Zobrist key, 16-bit score (normalized to ply-independent mate distance), 8-bit depth, 8-bit bound (`Exact`, `Lower`, `Upper`), 16-bit encoded best move, 8-bit generation age.
-    - Depth-preferred replacement with age generational replacement; stale moves explicitly cleared when an entry is overwritten by a different key without a best move.
+```mermaid
+flowchart LR
+  A[.pgn / .pgn.zst] --> B[extract: stream, filter, split by game] --> C[train: PyTorch, CPU or CUDA]
+  C --> D[evaluate on held-out test split] --> E[export .rks] --> F[verify: C++ probe vs PyTorch]
+```
 
-### 2.4 Time Management (`rooksac::TimeManager`)
+| Module | Job |
+| --- | --- |
+| `tools/pgn_extract.py` | Streams PGN archives, applies rating, time-control and length filters, and hashes each game into train/val/test |
+| `research/nn/features.py` | 18-plane encoding and the 4,240-move action vocabulary |
+| `research/nn/dataset.py`, `train.py` | Streaming shard dataset and the training loop (seeded, checkpointed, resumable) |
+| `research/nn/evaluate.py` | Policy accuracy, value error and calibration on the test split |
+| `tools/export_model.py` | Folds batch norm into the convolutions and writes `.rks` |
+| `research/nn/native_parity.py` | Runs `rooksac_nn_probe` and compares its outputs with PyTorch |
 
-- **Time Controls**: Fixed move time (`movetime`), clock-based (`wtime`/`btime`, `winc`/`binc`, `movestogo`), or infinite.
-- **Allocation Logic**:
-    - Emergency panic mode for remaining clock $\le 1500\text{ ms}$ (allocates 30% of usable clock, skipping increment additions).
-    - Standard mode allocates baseline time based on remaining clock / moves-to-go, plus 75% of increment.
-    - Capped strictly at 20% of remaining clock and respects 100 ms hard safety reserve.
-    - Adaptive termination in iterative deepening: breaks at depth $\ge 5$ if elapsed time exceeds 50% of optimal allocation.
-    - Single legal move fast exit: immediately terminates at depth 1 when only one legal move exists.
+Details, metrics from the first real run, and how to use a model: [ML.md](ML.md).
 
-### 2.5 Evaluation Systems
+## Backend
 
-- **Classical Tapered Evaluation (`rooksac::eval`)**:
-    - Interpolates between midgame (MG) and endgame (EG) phases using non-pawn piece material count.
-    - Material weights + Piece-Square Tables (PSTs).
-    - Positional terms: pawn structure (isolated, doubled, passed), mobility, king safety (shield, open files), bishop pair, rook on open/semi-open files.
-- **Native Neural Evaluator (`rooksac::NeuralEvaluator`)**:
-    - Loads a `.rks` model (SHA-256 checked), runs the residual CNN forward pass in C++, and falls back to the classical evaluation when no valid model is loaded. See [ADR 009](decisions/ADR_009_NEURAL_INFERENCE.md).
+A FastAPI app (`main.py`, `routes.py`, `schemas.py`, `config.py`) in front of `engine_manager.py`. It has no database or cache.
 
----
+### Endpoints
 
-## 3. UCI Protocol Architecture (`rooksac::uci`)
+All paths are under `/api/v1`.
 
-The engine communicates via stdin/stdout following standard UCI protocol:
+| Method | Path | Purpose | Status codes |
+| --- | --- | --- | --- |
+| `GET` | `/live` | The API process answers; the engine is not touched | 200 |
+| `GET` | `/ready` | An engine worker is running (same body as `/health`) | 200, 503 |
+| `GET` | `/health` | Engine and model readiness, eval mode, fallback, worker and queue counts | always 200 |
+| `POST` | `/analysis` | `{"fen", "depth" 1–32 (default 8), "movetime_ms" 10–60000}` | 200, 400 invalid FEN, 422, 429, 503, 504 |
+| `POST` | `/pgn/import` | Parse one PGN game (2 MB limit) | 200, 400, 413 |
+| `WS` | `/ws/analysis` | Live analysis (protocol below) | |
 
-- `uci` $\to$ `id name`, `id author`, `option name Hash`, `uciok`
-- `isready` $\to$ `readyok`
-- `ucinewgame` $\to$ resets position and clears TT
-- `position [startpos|fen <fen>] [moves ...]` $\to$ sets root board state
-- `go [depth|movetime|nodes|wtime|btime|winc|binc|movestogo|infinite]` $\to$ launches asynchronous search thread
-- `stop` $\to$ triggers cooperative `SearchStopToken`, joins thread, emits `bestmove`
-- `quit` $\to$ terminates session
+An analysis result contains:
+- `fen`: the normalised FEN that was analysed
+- `best_move`, `depth`, `nodes`, `nps`, `time_ms`
+- `pv`: the principal variation in UCI notation
+- exactly one of `score_cp` or `score_mate`, in moves; `score_mate` is negative when the side to move is being mated
 
-UCI protocol adherence rules:
+Errors are `{"detail": "..."}` and never include internal exception text.
 
-- All protocol tokens and `bestmove` output go strictly to `stdout`.
-- Benchmark, debug, and info logs go to `stderr`.
+### Engine worker pool
 
----
+`BoundedEnginePool` keeps `MAX_CONCURRENT_WORKERS` persistent engine processes, started lazily.
+- **Isolation:** a job holds one worker exclusively and starts with `ucinewgame`, so sessions never share state.
+- **Queue:** when every worker is busy, up to `MAX_QUEUE_SIZE` jobs wait. Beyond that, requests get 429 (WebSocket: `busy`).
+- **Deadline:** after `JOB_TIMEOUT_SECONDS` the worker sends `stop` and returns the best move so far. If no `bestmove` arrives within one more second, the process is killed and the request gets 504.
+- **Cancellation:** a WebSocket `cancel` or a disconnect kills the worker, so partial output cannot reach the next job.
+- **Crashes:** a crashed worker is detected at end-of-stream and restarted on the next job.
+- **Output:** engine stderr is discarded; UCI is read only from stdout.
+- **Modes:** `Neural` without a loadable model reports not ready (`/ready` 503). `Hybrid` without a model runs on classical evaluation and reports `fallback_active: true`.
 
-## 4. Backend Architecture (`app/backend/`)
+### Input validation and security
 
-- **Framework**: FastAPI, run by a single uvicorn process.
-- **Process orchestration (`engine_manager.py`)**: `BoundedEnginePool` keeps a fixed number of persistent engine processes and a bounded wait queue. Each job uses one worker exclusively, has a deadline, and kills its process if cancelled.
-- **Endpoints** (under `/api/v1`): `GET /live`, `GET /ready`, `GET /health`, `POST /analysis`, `POST /pgn/import`, `WS /ws/analysis`.
+- **FEN:** every FEN is parsed by python-chess, must be a legal position and is at most 100 characters. Only the re-serialised FEN reaches the engine, so client text can never inject UCI commands.
+- **Engine settings:** clients cannot choose the engine binary, model path or eval mode; the operator sets them through environment variables.
+- **CORS:** only `ALLOWED_ORIGINS` are allowed, without credentials. WebSocket connections from other origins are closed with code 1008.
+- **Headers:** responses carry `nosniff`, `X-Frame-Options: DENY`, HSTS and a referrer policy. OpenAPI docs are off when `ENVIRONMENT=production`.
+- **Rate limit:** a per-IP sliding window of `MAX_REQUESTS_PER_MINUTE`, held in process memory. `X-Forwarded-For` is trusted only from the exact addresses in `TRUSTED_PROXIES`.
+- **Logging:** one JSON log line per request (id, client IP, method, path, status, duration). Bodies are never logged.
 
-Details: [backend/README.md](backend/README.md).
+### WebSocket protocol (version 1)
 
----
+Each connection runs at most one job at a time. Messages are JSON objects of at most 4 KB, and they count against the HTTP rate limit.
 
-## 5. Frontend Architecture (`app/frontend/`)
+| Client message | Server reply |
+| --- | --- |
+| `{"type": "analyze", "id": "a1", "fen": "...", "depth": 8, "movetime_ms": null}` | `{"v": 1, "type": "result", "id": "a1", "data": {...analysis fields...}}` |
+| `{"type": "cancel"}` | `{"v": 1, "type": "cancelled", "id": "a1"}` |
+| `{"type": "ping"}` | `{"v": 1, "type": "pong"}` |
 
-- **Stack**: React 18, TypeScript, Vite, Tailwind CSS.
-- **Components**:
-    - `PlayScreen`: Interactive chessboard, move history, bot difficulty selector, clocks.
-    - `AnalysisScreen`: Board evaluation bar, PV display, engine depth and NPS indicators.
-    - `EngineClient`: API client managing WebSocket and REST requests to the backend.
+Failures are `{"v": 1, "type": "error", "id", "code", "message"}`. The codes are `invalid_request`, `rate_limited`, `busy`, `timeout` and `engine_unavailable`. Closing the socket cancels the running job.
 
----
+## Frontend
 
-## 6. Research Pipeline (`research/`)
+A Vite single-page app with no state library and no router; four screens are switched in `App.tsx`.
 
-- **Data Representation (`research/nn/features.py`)**: Encodes a FEN into an 18x8x8 planar float tensor (12 piece planes, side to move, 4 castling planes, en-passant file), identical to the C++ `encodePosition`; moves map to a 4,240-action vocabulary.
-- **Neural Architecture (`research/nn/model.py`)**: `PolicyValueNet`, a residual CNN with a 4,240-logit policy head and a tanh value head ($v \in [-1, 1]$, White's perspective).
-- **Pipeline (`research/pipeline.py`)**: one command from Lichess `.pgn.zst` archives through streaming extraction (`tools/pgn_extract.py`), training (`research/nn/train.py`), held-out evaluation (`research/nn/evaluate.py`), `.rks` export (`tools/export_model.py`) and a native parity check (`rooksac_nn_probe`). See [ML pipeline](ml/README.md).
+| Path | Contents |
+| --- | --- |
+| `src/game/` | Pure logic: `clock.ts`, `rules.ts` (results, material, typed moves, PGN), `engine.ts` (levels, score display), `timeControls.ts`, and the `usePlayGame` controller hook |
+| `src/api/` | Typed REST client, API types, and the WebSocket analysis client `analysisSocket.ts` |
+| `src/hooks/` | `usePersistentState` (validated `localStorage`), `useAnalysisSocket` |
+| `src/components/` | `board/`, `play/`, `analysis/` (lazy-loaded), `games/`, `settings/`, `ui/`, `ErrorBoundary.tsx` |
+| `src/config/env.ts` | API and WebSocket URL resolution |
+| `e2e/` | Playwright tests against the real backend and engine |
+
+**Game flow:**
+- chess.js is the client's rule source: legal-move hints, validation, game end and PGN.
+- `usePlayGame` owns the game, the clock and the engine requests. Each engine request carries the game number and the FEN it answers, and stale replies are dropped.
+- The engine move comes from `POST /analysis` with a depth from the chosen level (1, 2, 4, 6, 8 or 12). Under 30 s on the clock, a move-time budget is used instead.
+- Clocks are computed from timestamps, so a slow tick never loses time.
+
+**Analysis:**
+- `AnalysisSocket` matches results by request id.
+- On disconnect it reconnects with backoff (0.5–8 s), then shows "offline" with a manual retry, and re-sends the unfinished request.
+
+**Persistence:** settings, the last game setup and saved games are kept in `localStorage`. There are no accounts and no server-side storage.
+
+## Deployment
+
+`deploy/docker/` holds two multi-stage images and a Compose file.
+
+| Image | Runtime | User | Healthcheck |
+| --- | --- | --- | --- |
+| `Dockerfile.backend` | Python 3.12 slim (Debian bookworm); the engine is built with GCC in a builder stage on the same base | `rooksac` (uid 10001) | `GET /api/v1/ready` |
+| `Dockerfile.frontend` | nginx 1.27 alpine; serves the bundle and proxies `/api/` (WebSocket upgrade on `/api/v1/ws/`) | `nginx` | `GET /` on 127.0.0.1 |
+
+No model ships in the image. Compose runs Classical by default; to use a model, mount one read-only and set `ENGINE_MODEL_PATH`. `app/frontend/vercel.json` configures the SPA if the frontend is hosted separately from the backend. Configuration variables are listed in [DEVELOPMENT.md](DEVELOPMENT.md#configuration).

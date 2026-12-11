@@ -5,15 +5,12 @@ Export tests: the .rks v2 header and checksum are written, and the PyTorch forwa
 is finite. Native C++ parity is checked in test_native_parity.py.
 """
 
-import json
 import os
-import subprocess
 import tempfile
 import unittest
-import numpy as np
 import torch
 
-from research.nn.features import fen_to_tensor, VOCAB_SIZE
+from research.nn.features import VOCAB_SIZE
 from research.nn.model import PolicyValueNet
 from tools.export_model import export_rks
 
