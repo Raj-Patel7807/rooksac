@@ -16,6 +16,7 @@ Search explores legal move trees to select a move. RookSac plans this progressio
 | Killer / history    | Implemented (killers) | Learns ordering from prior cutoffs                    | Can bias ordering and needs aging policy. |
 | Null-move pruning   | Implemented           | Fast forward-pruning on strong positions              | Zugzwang risk without safeguards.         |
 | LMR                 | Implemented           | Reduces depth of late quiet moves                     | Requires full re-search on fail-high.     |
+| Check extension     | Implemented           | Sees forcing check sequences past the horizon         | Larger tree in check-heavy lines.         |
 
 ## Implemented architecture
 
@@ -25,6 +26,7 @@ Iterative-deepening Alpha-Beta search with quiescence, PV-first move ordering, a
 - **Aspiration Windows:** Narrow initial window $[\text{score}-\Delta, \text{score}+\Delta]$ ($\Delta = 50\text{cp}$) around the prior iteration score. On fail-low or fail-high, bounds are widened to infinity and re-searched.
 - **Principal Variation Search (PVS):** First move is searched with full window $[\alpha, \beta]$; subsequent moves are searched with null window $[\alpha, \alpha+1]$. If a null-window search fails high ($>\alpha$), a full-depth, full-window re-search is triggered.
 - **Late Move Reductions (LMR):** For quiet moves at index $\ge 3$ and depth $\ge 3$ (when not in check and not a capture), search depth is reduced by 1 ply. Any fail-high triggers an immediate full-depth re-search.
+- **Check Extension:** A node whose side to move is in check is searched one ply deeper (up to ply 64), so forced checking sequences are not cut off at the horizon. Toggled by `SearchOptions::checkExtension`; off in `vanilla()`. A smothered mate in 4 is found at depth 4 with it and needs depth 7 without it.
 - **Null-Move Pruning (NMP):** Passing a turn ($R=3$) when not in check, not at a PV node, and possessing at least one non-pawn piece (zugzwang safeguard).
 - **Killer Move Heuristic:** Two quiet move slots per ply recorded on beta cutoff, scored at `kKillerBaseScore` (5,000) between captures and quiet moves.
 - **Search Options Isolation:** All advanced techniques are controlled via `SearchOptions`. `SearchOptions::vanilla()` disables all enhancements for diagnostic and differential baseline runs.

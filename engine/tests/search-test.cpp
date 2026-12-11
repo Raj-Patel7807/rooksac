@@ -1082,6 +1082,26 @@ void testAspirationFailLowFailHighRecovery() {
     }
 }
 
+void testCheckExtensionFindsForcingMate() {
+    // Smothered mate in 4 (7 plies), every white move a check: Nf7+ Kg8 Nh6+ Kh8 Qg8+ Rxg8 Nf7#.
+    // Extending checked nodes lets a depth-4 search see it; without the extension it needs depth 7.
+    auto posOpt = Position::fromFen("4r2k/6pp/8/6N1/8/1Q6/6PP/6K1 w - - 0 1");
+    require(posOpt.hasValue(), "Smothered mate FEN parses");
+    const auto evaluator = [](const Position& q) { return eval::evaluateSideToMove(q); };
+
+    auto extended = *posOpt;
+    const auto withExt = search::search(extended, search::SearchLimits(4), evaluator);
+    require(withExt.score == search::kMateScore - 7, "Check extension finds the mate in 4 at depth 4");
+    require(withExt.bestMove.has_value() && withExt.bestMove->from() == Square::G5 && withExt.bestMove->to() == Square::F7,
+            "Check extension starts the mate with Nf7+");
+
+    search::SearchOptions noExt;
+    noExt.checkExtension = false;
+    auto plain = *posOpt;
+    const auto withoutExt = search::search(plain, search::SearchLimits(4), evaluator, nullptr, nullptr, noExt);
+    require(!search::isMateScore(withoutExt.score), "Without the extension depth 4 does not see the mate");
+}
+
 void testSeeCalculationAndPruning() {
     // 1. Hanging piece capture: White Queen takes undefended Black Rook
     // FEN: 4k3/8/8/3r4/8/8/8/3Q3K w - - 0 1
@@ -1201,6 +1221,7 @@ int main() {
     testAspirationFailLowFailHighRecovery();
     testAbortPropagationGuaranteedLegalFallback();
     testSeeCalculationAndPruning();
+    testCheckExtensionFindsForcingMate();
     testEvaluatorSelectionParity();
 
     std::cout << "All Iterative Deepening, Quiescence, Time Control, and Search tests passed successfully.\n";

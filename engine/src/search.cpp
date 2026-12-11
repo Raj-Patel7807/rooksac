@@ -341,12 +341,21 @@ std::int32_t alphaBetaInternal(
         return kDrawScore;
     }
 
+    const bool inCheck = movegen::isInCheck(position);
+
+    // Check extension: a side in check has few legal replies, so searching them one ply deeper is
+    // cheap and keeps forced sequences of checks from being cut off at the horizon. Capped by ply so
+    // long checking sequences cannot grow the path without bound.
+    if (inCheck && context && context->options.checkExtension &&
+        ply < SearchOptions::kMaxExtensionPly) {
+        ++depth;
+    }
+
     // 4. Leaf node: transition to Quiescence search
     if (depth == 0) {
         return quiescenceInternal(position, alpha, beta, ply, stats, evaluator, context);
     }
 
-    const bool inCheck  = movegen::isInCheck(position);
     const bool isPvNode = (beta - alpha > 1);  // True when window is wider than null-window
 
     // ── Null-move pruning ─────────────────────────────────────────────────
