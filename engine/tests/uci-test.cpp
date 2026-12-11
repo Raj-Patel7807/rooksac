@@ -393,6 +393,18 @@ void testGameHistoryRepetitionThroughUci() {
     const std::string output = out.str();
     require(output.find("bestmove g8f6") != std::string::npos, "Engine repeats the earlier position when losing");
     require(output.find("depth 4 score cp 0 ") != std::string::npos, "Repetition is reported as a draw score");
+
+    // Mate scores use UCI "score mate N" in moves (negative when the side to move is mated).
+    std::istringstream mateIn;
+    std::ostringstream mateOut;
+    std::ostringstream mateErr;
+    uci::EngineSession mateSession(mateIn, mateOut, mateErr);
+    mateSession.processCommand("position fen 6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1");
+    mateSession.processCommand("go depth 3");
+    mateSession.joinSearch();
+    const std::string mates = mateOut.str();
+    require(mates.find("score mate 1 ") != std::string::npos, "Mate in one is reported as score mate 1");
+    require(mates.find("score cp 29999") == std::string::npos, "Mate scores are not reported in centipawns");
 }
 
 int main() {

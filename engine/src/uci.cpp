@@ -404,9 +404,16 @@ void EngineSession::searchWorker(search::SearchLimits limits) {
             std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - searchStart).count());
         const std::uint64_t nps = (elapsedMs > 0) ? (nodes * 1000U / elapsedMs) : nodes;
-        out_ << "info depth " << depth
-             << " score cp " << score
-             << " nodes " << nodes
+        out_ << "info depth " << depth << " score ";
+        if (search::isMateScore(score)) {
+            // UCI reports mates in moves, negative when the side to move is being mated.
+            const std::int32_t plies = search::kMateScore - (score > 0 ? score : -score);
+            const std::int32_t moves = (plies + 1) / 2;
+            out_ << "mate " << (score > 0 ? moves : -moves);
+        } else {
+            out_ << "cp " << score;
+        }
+        out_ << " nodes " << nodes
              << " nps " << nps
              << " time " << elapsedMs;
         if (!pv.empty()) {
