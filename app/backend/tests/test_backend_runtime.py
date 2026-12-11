@@ -49,6 +49,17 @@ ENGINE = find_engine()
 needs_engine = unittest.skipUnless(ENGINE, "engine binary not built")
 
 
+class TestSettingsFromEnvironment(unittest.TestCase):
+    def test_comma_separated_lists_are_accepted(self):
+        from app.backend.config import Settings
+
+        env = {"ALLOWED_ORIGINS": "https://a.example, https://b.example", "TRUSTED_PROXIES": "10.0.0.1"}
+        with patch.dict(os.environ, env):
+            parsed = Settings()
+        self.assertEqual(parsed.ALLOWED_ORIGINS, ["https://a.example", "https://b.example"])
+        self.assertEqual(parsed.TRUSTED_PROXIES, ["10.0.0.1"])
+
+
 class TestFenValidation(unittest.TestCase):
     def test_rejects_injection_illegal_and_oversized_fens(self):
         for bad in (

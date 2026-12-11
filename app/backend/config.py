@@ -1,7 +1,9 @@
 import os
 import shutil
-from typing import List, Optional
-from pydantic_settings import BaseSettings
+from typing import Annotated, List, Optional
+
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, NoDecode
 
 
 def resolve_engine_binary() -> str:
@@ -53,20 +55,23 @@ class Settings(BaseSettings):
     MAX_ANALYSIS_DEPTH: int = 32
     MAX_REQUESTS_PER_MINUTE: int = int(os.getenv("MAX_REQUESTS_PER_MINUTE", "120"))
 
-    # Reverse proxy security: comma-separated list of trusted proxy IPs/CIDRs
-    # If set, X-Forwarded-For is only trusted when the direct peer IP is in this list.
-    TRUSTED_PROXIES: List[str] = [
-        ip.strip()
-        for ip in os.getenv("TRUSTED_PROXIES", "127.0.0.1,::1").split(",")
-        if ip.strip()
+    # Comma-separated lists. NoDecode stops pydantic-settings from parsing these
+    # environment values as JSON, which rejected the documented "a,b" form.
+    # Exact proxy IPs whose X-Forwarded-For header is trusted for the client IP.
+    TRUSTED_PROXIES: Annotated[List[str], NoDecode] = ["127.0.0.1", "::1"]
+    # Origins allowed by CORS and the WebSocket origin check.
+    ALLOWED_ORIGINS: Annotated[List[str], NoDecode] = [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
     ]
 
-    # CORS and Host Security (strictly comma-separated)
-    ALLOWED_ORIGINS: List[str] = [
-        origin.strip()
-        for origin in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173").split(",")
-        if origin.strip()
-    ]
-
+    @field_validator("TRUSTED_PROXIES", "ALLOWED_ORIGINS", mode="before")
+    @classmethod
+    def _split_comma_list(cls, value: object) -> object:
+        if isinstance(value, str):
+            return [item.strip() for item in value.split(",") if item.strip()]
+        return value
 
 settings = Settings()
