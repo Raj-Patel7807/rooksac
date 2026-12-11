@@ -1,7 +1,10 @@
 import asyncio
+import logging
 import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 
 class UciEngineProcess:
@@ -35,12 +38,16 @@ class UciEngineProcess:
             return False
 
         # Direct argument array execution; strictly avoids shell=True
-        self.process = await asyncio.create_subprocess_exec(
-            self.binary_path,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
+        try:
+            self.process = await asyncio.create_subprocess_exec(
+                self.binary_path,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except OSError as exc:
+            logger.error("Failed to launch engine binary: %s", exc)
+            return False
 
         # 1. Initialize UCI handshake
         await self.send_command("uci")

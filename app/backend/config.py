@@ -7,7 +7,7 @@ from pydantic_settings import BaseSettings
 def resolve_engine_binary() -> str:
     env_path = os.getenv("ENGINE_BINARY_PATH")
     if env_path and os.path.exists(env_path):
-        return env_path
+        return os.path.abspath(env_path)
 
     # Check standard local and build locations
     candidates = [
@@ -19,7 +19,8 @@ def resolve_engine_binary() -> str:
     ]
     for c in candidates:
         if os.path.exists(c):
-            return c
+            # Absolute path: Windows cannot spawn relative paths containing '/'.
+            return os.path.abspath(c)
 
     # Fallback to system PATH or default
     which_path = shutil.which("rooksac")
@@ -45,10 +46,6 @@ class Settings(BaseSettings):
     ENGINE_USE_POLICY: bool = os.getenv("ENGINE_USE_POLICY", "false").lower() in ("true", "1", "yes")
     ENGINE_NEURAL_WEIGHT: int = int(os.getenv("ENGINE_NEURAL_WEIGHT", "50"))
     ENGINE_HASH_MB: int = int(os.getenv("ENGINE_HASH_MB", "64"))
-
-    # Database and Cache
-    DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./rooksac.db")
-    REDIS_URL: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 
     # Quotas and Limits
     MAX_PGN_FILE_SIZE_BYTES: int = 2 * 1024 * 1024  # 2MB
