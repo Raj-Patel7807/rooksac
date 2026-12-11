@@ -34,7 +34,7 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     ENVIRONMENT=production \
     ENGINE_BINARY_PATH=/opt/rooksac/bin/rooksac \
-    ENGINE_MODEL_PATH=/opt/rooksac/models/model_test.rks \
+    ENGINE_MODEL_PATH= \
     ENGINE_EVAL_MODE=Classical \
     PORT=8000 \
     PATH="/opt/rooksac/.venv/bin:$PATH"
@@ -62,9 +62,9 @@ COPY --from=engine-builder --chown=rooksac:rooksac \
 
 RUN chmod 755 /opt/rooksac/bin/rooksac /opt/rooksac/bin/rooksac_bench
 
-# Copy model artifact directory
+# Optional model directory. No model ships in the image; mount a .rks file here and set
+# ENGINE_MODEL_PATH (and ENGINE_EVAL_MODE) to use one. Classical mode needs no model.
 RUN mkdir -p /opt/rooksac/models && chown -R rooksac:rooksac /opt/rooksac/models
-COPY --chown=rooksac:rooksac research/checkpoints/policy_value_test_metadata.json /opt/rooksac/models/model_metadata.json
 
 # Copy backend application code and tools
 COPY --chown=rooksac:rooksac app/backend/ ./app/backend/
@@ -82,7 +82,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=5s --retries=3 \
     CMD python -c "import urllib.request, os, sys; \
 port = os.getenv('PORT', '8000'); \
-url = f'http://127.0.0.1:{port}/api/v1/health'; \
+url = f'http://127.0.0.1:{port}/api/v1/ready'; \
 res = urllib.request.urlopen(url); \
 sys.exit(0 if res.getcode() == 200 else 1)" || exit 1
 

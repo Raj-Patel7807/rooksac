@@ -50,12 +50,13 @@ class TestDockerConfigSmoke(unittest.TestCase):
         self.assertRegex(content, r"COPY\s+--from=ghcr\.io/astral-sh/uv:[\d\.]+")
         self.assertIn("uv sync --frozen --no-dev", content)
 
-        # 4. Model metadata directory created
-        self.assertIn("COPY --chown=rooksac:rooksac research/checkpoints/policy_value_test_metadata.json /opt/rooksac/models/model_metadata.json", content)
+        # 4. Optional model directory exists, but no model file ships in the image
+        self.assertIn("mkdir -p /opt/rooksac/models", content)
+        self.assertNotIn("research/checkpoints", content)
 
-        # 5. Healthcheck present
+        # 5. Healthcheck probes readiness
         self.assertIn("HEALTHCHECK", content)
-        self.assertIn("/api/v1/health", content)
+        self.assertIn("/api/v1/ready", content)
 
         # 6. Single Uvicorn worker and dynamic port
         self.assertIn("--workers 1", content)
