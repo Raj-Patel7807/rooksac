@@ -119,7 +119,7 @@ rooksac_configure_warnings(rooksac_search_test)
 rooksac_configure_sanitizers(rooksac_search_test)
 rooksac_configure_clang_tidy(rooksac_search_test)
 
-add_executable(rooksac_match_harness engine/src/match_harness.cpp)
+add_executable(rooksac_match_harness engine/apps/rooksac_match_harness_main.cpp)
 target_link_libraries(rooksac_match_harness PRIVATE rooksac_core)
 rooksac_configure_warnings(rooksac_match_harness)
 rooksac_configure_sanitizers(rooksac_match_harness)

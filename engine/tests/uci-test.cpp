@@ -202,7 +202,7 @@ void testNumericParsingRobustness() {
 }
 
 void testRequiredTimeControls() {
-    // Required controls from Sprint 05:
+    // Time controls covered:
     // 3+2 (180s + 2s inc), 10+0 (600s), 10+5 (600s + 5s inc), 15+10 (900s + 10s inc), 30+0 (1800s),
     // fixed movetime, movestogo present and absent, emergency low clock.
 
