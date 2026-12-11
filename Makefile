@@ -45,7 +45,7 @@ JOBS ?= 4
         test test-engine test-debug test-python test-backend test-research test-tools \
         test-frontend lint e2e check \
         backend frontend dev train-smoke train verify-model match \
-        docker-build docker-up docker-down docker-logs docker-ps docker-restart \
+        docker-build docker-up docker-down docker-logs docker-ps docker-health docker-restart \
         clean clean-frontend
 
 help: ## Show this help
@@ -155,6 +155,10 @@ docker-logs: ## Follow the stack's logs
 
 docker-ps: ## Show the stack's containers and health
 	$(COMPOSE) ps
+
+docker-health: ## Show the backend's engine and model status
+	curl -s http://localhost:8000/api/v1/health
+	@echo
 
 # ---------------------------------------------------------------- cleanup
 clean: ## Remove the Release and Debug build directories

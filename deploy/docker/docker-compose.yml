@@ -9,21 +9,29 @@ services:
             - ENVIRONMENT=production
             - PORT=8000
             - ENGINE_BINARY_PATH=/opt/rooksac/bin/rooksac
-            # Classical needs no model. For Neural/Hybrid, mount a model (see volumes) and set its path.
-            - ENGINE_EVAL_MODE=Classical
-            - ENGINE_MODEL_PATH=
-            - ENGINE_USE_POLICY=false
+            # Evaluation defaults, taken from the shell or deploy/docker/.env (see models/README.md).
+            # Classical needs no model. For Neural or Hybrid, put a .rks file in ./models and set
+            # ENGINE_MODEL_PATH=/opt/rooksac/models/<file>.rks.
+            - ENGINE_EVAL_MODE=${ENGINE_EVAL_MODE:-Classical}
+            - ENGINE_MODEL_PATH=${ENGINE_MODEL_PATH:-}
+            - ENGINE_USE_POLICY=${ENGINE_USE_POLICY:-false}
+            - ENGINE_NEURAL_WEIGHT=${ENGINE_NEURAL_WEIGHT:-50}
             - MAX_CONCURRENT_WORKERS=4
             - JOB_TIMEOUT_SECONDS=30.0
             - ALLOWED_ORIGINS=http://localhost:8080,http://127.0.0.1:8080,http://localhost:3000,http://127.0.0.1:3000
-        # volumes:
-        #     - ./models:/opt/rooksac/models:ro
+            # Only the frontend's nginx (fixed address below) may set X-Forwarded-For, so each
+            # browser gets its own rate-limit window.
+            - TRUSTED_PROXIES=172.28.0.10
+        volumes:
+            # Read-only model directory; empty unless you add a model. Nothing is baked into the image.
+            - ${ROOKSAC_MODEL_DIR:-../../models}:/opt/rooksac/models:ro
         networks:
             - internal-net
         expose:
             - "8000"
         ports:
-            - "8000:8000"
+            # Direct API access from this machine only; browsers go through the frontend's /api proxy.
+            - "127.0.0.1:8000:8000"
 
     frontend:
         build:
@@ -37,8 +45,12 @@ services:
             backend:
                 condition: service_healthy
         networks:
-            - internal-net
+            internal-net:
+                ipv4_address: 172.28.0.10
 
 networks:
     internal-net:
         driver: bridge
+        ipam:
+            config:
+                - subnet: 172.28.0.0/24
