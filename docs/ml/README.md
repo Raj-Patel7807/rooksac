@@ -140,6 +140,30 @@ Computed on the test split (at most `evaluate.max_positions` positions): policy 
 - `Extraction produced no val positions`: the filters or game cap left too few games for the split ratios.
 - Interrupted training: run the same command with `--resume`.
 
+### First real run (2026-12-11)
+
+`research/configs/lichess.toml` on the January–March 2014 Lichess archives, CPU only, stopped after the first of three epochs to save time (the remaining stages were completed from that checkpoint with `--resume`):
+
+- Read 640,337 games in 177 s with 8 workers. 40,000 games were accepted (cap reached in the January file), giving 723,928 positions. Rejections: 429,149 below 1800, 169,064 bullet or ultrabullet, 628 too short, 100 abandoned, 24 without ratings. Results: 49.6% White wins, 44.9% Black wins, 5.5% draws.
+- Split (games / positions): train 35,954 / 651,134, val 2,060 / 36,950, test 1,986 / 35,844. No game id appears in two splits. 4.3% of test board positions also occur in train, reached by different games (transpositions shortly after the skipped opening plies).
+- One epoch of the 4 × 32 network took 20 minutes (about 560 positions/s).
+- Test split, first 20,000 positions:
+
+| Metric | Value |
+| --- | --- |
+| Legal-move top-1 / top-5 accuracy | 25.5% / 59.0% |
+| Top-1 / top-5 over the whole vocabulary | 23.0% / 54.1% |
+| Policy cross-entropy | 3.08 |
+| Value MSE (always predicting 0 would give 0.945) | 0.868 |
+| Decisive games where the value's sign picks the winner | 58.4% |
+| Three-way result accuracy (draw band ±1/3) | 19.5% |
+| Calibration error (5 bins) | 0.030 |
+| Legal top-1 by phase: opening / middlegame / endgame | 39.0% / 22.5% / 22.1% |
+
+- Native C++ vs PyTorch on 64 test positions: max value difference 8.6e-7, max logit difference 3.1e-5 (passed).
+
+So the policy is clearly learning human move choice, but after one epoch on 0.65M positions the value head is only slightly better than a constant. The model has not been played inside the engine; strength comparisons belong to Phase 05.
+
 The lower-level tools are still available: `python -m tools.pgn_extract`, `python -m research.nn.train`, `python -m tools.export_model`.
 
 ### Running the engine with a trained model

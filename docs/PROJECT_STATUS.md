@@ -16,7 +16,7 @@ network trained offline in PyTorch, and a small web app for playing against the 
 | Evaluation | Tapered classical evaluation (PeSTO PSTs, pawn structure, king safety, mobility, bishop pair, rook files); endgame mop-up and passed-pawn terms (king distance, rule of the square, rook behind passer) | `rooksac.eval`, `rooksac.endgame` (KQK/KRK mates within fifty moves, K+P and pawn-race promotions) |
 | Time / UCI | Time manager (movetime, clocks, increments), UCI session incl. `EvalMode`, `ModelPath`, `UsePolicy`, `NeuralWeight`, `Hash`, `bench` | `rooksac.uci` |
 | Native inference | `.rks` v2 loader with SHA-256 check, residual CNN forward pass, 18-plane encoding matching Python golden tensors, policy move ordering, classical fallback | `rooksac.neural_eval` |
-| ML pipeline (small scale) | PGN → filtered, deduplicated, game-level split `.jsonl.gz` shards; training CLI with resume and early stopping; BatchNorm-fused export to `.rks` | `research/tests` |
+| ML pipeline | One command (`python -m research.pipeline run`) from `.pgn`/`.pgn.gz`/`.pgn.zst` through streaming header filters, sampling, game-level hash split, streamed training, held-out evaluation, `.rks` export and a native C++ parity check, with fingerprinted resumable stages | `research/tests` (smoke test of the whole pipeline on a 300-game Lichess fixture) |
 | Backend | FastAPI `/api/v1/health`, `/api/v1/analysis`, `/api/v1/pgn/import`, WebSocket analysis, bounded engine worker pool, rate limiting | `app/backend/tests` |
 | Frontend | React 19 app: play vs engine with clocks and time controls, move list, promotion dialog, game-over modal, analysis view, settings | `app/frontend` Vitest suite |
 
@@ -28,14 +28,12 @@ network trained offline in PyTorch, and a small web app for playing against the 
 
 ## Partially implemented
 
-- **Training data:** extractor reads `.pgn` and `.pgn.gz` only; Lichess `.pgn.zst` dumps are not supported.
-- **Training:** stage scripts exist, but there is no one-command pipeline and no config file.
 - **Difficulty:** frontend exposes only an engine move-time setting, not distinct strength levels.
 - **Strength measurement:** match harness and SPRT tooling exist; the only recorded match (depth-2 negamax vs greedy, 20 games) is not a rating.
 
 ## Not implemented
 
-- A model trained on real Lichess data. The only checkpoints are smoke-test models (2 blocks × 32 channels, ~20 games), with no meaningful accuracy.
+- A well-trained model. The only real-data model so far is a first run of 1 epoch (see [ML pipeline](ml/README.md#first-real-run-2026-12-11)); it predicts the played move about a quarter of the time and its value head is weak. It has not been tested inside the engine.
 - Classical vs neural strength comparison.
 - PGN export in the play view (not verified to exist).
 
@@ -64,5 +62,7 @@ Run on Windows 11 with GCC 14.2 (MinGW runtime first on `PATH`), Python 3.12, No
 Phase 02 (2026-12-11): all 15 C++ suites also pass under AddressSanitizer + UndefinedBehaviorSanitizer (GCC 13.3, Debug, WSL Ubuntu 24.04, `-DROOKSAC_ENABLE_SANITIZERS=ON`) with no sanitizer reports. The Release perft suite takes about 2 s; under ASan it takes about 10 min.
 
 Phase 03 (2026-12-11): 15/15 C++ suites pass (new `rooksac.endgame`, NNUE placeholder test removed); tools 7/7. Change-by-change match results are in [ENGINE_STRENGTH.md](ENGINE_STRENGTH.md); the three kept changes are inconclusive, and the rejected tempo bonus measured negative.
+
+Phase 04 (2026-12-11): C++ 15/15, research 39/39 (includes the pipeline smoke test and the native parity test), tools 7/7, backend 10/10. One real pipeline run on January–March 2014 Lichess data, stopped after one epoch to save time.
 
 Not run: clang-tidy, Docker builds, CI on GitHub.
