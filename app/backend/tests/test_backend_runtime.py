@@ -80,6 +80,8 @@ class TestEnginePoolRuntime(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(results[0]["best_move"], "a1a8")
         self.assertEqual(results[0]["score_mate"], 1)
         self.assertIsNone(results[0]["score_cp"])
+        self.assertEqual(results[0]["pv"][0], "a1a8")
+        self.assertIsNotNone(results[0]["time_ms"])
         self.assertEqual(results[1]["fen"], START)
         self.assertIsNotNone(results[1]["score_cp"])
         self.assertEqual(results[2]["best_move"], "a1a8")

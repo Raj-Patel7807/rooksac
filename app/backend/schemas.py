@@ -1,4 +1,4 @@
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import chess
 from pydantic import BaseModel, Field
@@ -40,6 +40,8 @@ class AnalysisResponse(BaseModel):
     nps: Optional[int] = None
     score_cp: Optional[int] = None
     score_mate: Optional[int] = Field(default=None, description="Moves to mate from the side to move's view")
+    time_ms: Optional[int] = None
+    pv: List[str] = Field(default_factory=list, description="Principal variation in UCI notation")
 
 
 class HealthResponse(BaseModel):

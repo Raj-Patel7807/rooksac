@@ -12,6 +12,7 @@ _INFO_PATTERNS = {
     "depth": re.compile(r"\bdepth (\d+)"),
     "nodes": re.compile(r"\bnodes (\d+)"),
     "nps": re.compile(r"\bnps (\d+)"),
+    "time_ms": re.compile(r"\btime (\d+)"),
 }
 _SCORE_PATTERN = re.compile(r"\bscore (cp|mate) (-?\d+)")
 # Strong references to background tasks that reap killed engine processes.
@@ -155,7 +156,8 @@ class UciEngineProcess:
         await self.send_command(f"go movetime {movetime_ms}" if movetime_ms else f"go depth {depth}")
 
         result: Dict[str, Any] = {"fen": fen, "best_move": None, "depth": None, "nodes": None,
-                                  "nps": None, "score_cp": None, "score_mate": None}
+                                  "nps": None, "time_ms": None, "score_cp": None, "score_mate": None,
+                                  "pv": []}
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         stopped = False
@@ -179,6 +181,8 @@ class UciEngineProcess:
                     match = pattern.search(line)
                     if match:
                         result[key] = int(match.group(1))
+                if " pv " in line:
+                    result["pv"] = line.split(" pv ", 1)[1].split()
                 score = _SCORE_PATTERN.search(line)
                 if score:
                     kind, value = score.group(1), int(score.group(2))

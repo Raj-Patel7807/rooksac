@@ -15,7 +15,7 @@ All paths are under `/api/v1`.
 | `POST` | `/pgn/import` | Parse one PGN game (2 MB limit). | 200, 400, 413 |
 | `WS` | `/ws/analysis` | Live analysis; protocol below. | |
 
-The `/analysis` response contains `best_move`, `depth`, `nodes`, `nps`, and exactly one of `score_cp` or `score_mate`. `score_mate` is in moves and is negative when the side to move is being mated. The response's `fen` is the normalized FEN that was analysed.
+The `/analysis` response contains `best_move`, `depth`, `nodes`, `nps`, `time_ms`, `pv` (the principal variation in UCI notation), and exactly one of `score_cp` or `score_mate`. `score_mate` is in moves and is negative when the side to move is being mated. The response's `fen` is the normalized FEN that was analysed.
 
 Error bodies have the form `{"detail": "..."}`. They never include internal exception text.
 

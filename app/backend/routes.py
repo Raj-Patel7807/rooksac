@@ -111,6 +111,8 @@ async def request_analysis(req: AnalysisRequest, x_request_id: Optional[str] = H
         nps=result.get("nps"),
         score_cp=result.get("score_cp"),
         score_mate=result.get("score_mate"),
+        time_ms=result.get("time_ms"),
+        pv=result.get("pv") or [],
     )
 
 
