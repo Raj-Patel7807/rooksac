@@ -15,14 +15,14 @@ network trained offline in PyTorch, and a small web app for playing against the 
 | Search | Negamax alpha-beta, iterative deepening, quiescence, TT, PVS, aspiration windows, null-move pruning, LMR, killers, history, SEE, check extension; full PV in UCI output; repetition draws along the search path and against UCI game history | `rooksac.search`, `rooksac.uci`, `rooksac.tactical` |
 | Evaluation | Tapered classical evaluation (PeSTO PSTs, pawn structure, king safety, mobility, bishop pair, rook files); endgame mop-up and passed-pawn terms (king distance, rule of the square, rook behind passer) | `rooksac.eval`, `rooksac.endgame` (KQK/KRK mates within fifty moves, K+P and pawn-race promotions) |
 | Time / UCI | Time manager (movetime, clocks, increments), UCI session incl. `EvalMode`, `ModelPath`, `UsePolicy`, `NeuralWeight`, `Hash`, `bench` | `rooksac.uci` |
-| Native inference | `.rks` v2 loader with SHA-256 check, residual CNN forward pass, 18-plane encoding matching Python golden tensors, policy move ordering, classical fallback | `rooksac.neural_eval` |
+| Native inference | `.rks` v2 loader with SHA-256 check, residual CNN forward pass, 18-plane encoding matching Python golden tensors, policy move ordering, reported classical fallback; loaded-model path tested with a synthetic model generated at test time | `rooksac.neural_eval`, `rooksac.uci` |
 | ML pipeline | One command (`python -m research.pipeline run`) from `.pgn`/`.pgn.gz`/`.pgn.zst` through streaming header filters, sampling, game-level hash split, streamed training, held-out evaluation, `.rks` export and a native C++ parity check, with fingerprinted resumable stages | `research/tests` (smoke test of the whole pipeline on a 300-game Lichess fixture) |
 | Backend | FastAPI `/api/v1/health`, `/api/v1/analysis`, `/api/v1/pgn/import`, WebSocket analysis, bounded engine worker pool, rate limiting | `app/backend/tests` |
 | Frontend | React 19 app: play vs engine with clocks and time controls, move list, promotion dialog, game-over modal, analysis view, settings | `app/frontend` Vitest suite |
 
 ## Implemented but not adequately tested
 
-- Real-model C++ inference and corrupt-model rejection tests run only when an ignored local `research/checkpoints/model_test.rks` exists; in a clean checkout (and CI) they are skipped. Scheduled for Phase 05.
+- C++ inference against a trained model runs only when an ignored local `research/checkpoints/model_test.rks` exists. The synthetic-model test and the Python parity test (`research/tests/test_native_parity.py`, which needs a built probe) cover the same code path otherwise.
 - Frontend/backend integration: unit tests mock `fetch`/WebSocket; no test drives a real backend and engine together.
 - Docker images and Render/Vercel configuration: only static Dockerfile checks are automated; no container was run during verification.
 
@@ -33,8 +33,8 @@ network trained offline in PyTorch, and a small web app for playing against the 
 
 ## Not implemented
 
-- A well-trained model. The only real-data model so far is a first run of 1 epoch (see [ML pipeline](ml/README.md#first-real-run-2026-12-11)); it predicts the played move about a quarter of the time and its value head is weak. It has not been tested inside the engine.
-- Classical vs neural strength comparison.
+- A well-trained model. The only real-data model so far is a first run of 1 epoch (see [ML pipeline](ml/README.md#first-real-run-2026-12-11)); it predicts the played move about a quarter of the time and its value head is weak. Inside the engine it is far weaker than classical: about 1000 times fewer nodes per second, and Hybrid scored 37.5% over 20 games (see [ML docs, section 5](ml/README.md#5-using-a-model-in-the-engine)).
+- A fast neural evaluation (incrementally updated network); the current CNN forward pass manages under 1.1k NPS.
 - PGN export in the play view (not verified to exist).
 
 ## Kept but outside the core path

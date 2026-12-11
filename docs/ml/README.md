@@ -162,7 +162,7 @@ Computed on the test split (at most `evaluate.max_positions` positions): policy 
 
 - Native C++ vs PyTorch on 64 test positions: max value difference 8.6e-7, max logit difference 3.1e-5 (passed).
 
-So the policy is clearly learning human move choice, but after one epoch on 0.65M positions the value head is only slightly better than a constant. The model has not been played inside the engine; strength comparisons belong to Phase 05.
+So the policy is clearly learning human move choice, but after one epoch on 0.65M positions the value head is only slightly better than a constant. Section 5 covers how this model performs inside the engine.
 
 The lower-level tools are still available: `python -m tools.pgn_extract`, `python -m research.nn.train`, `python -m tools.export_model`.
 
@@ -178,3 +178,53 @@ isready
 position startpos
 go depth 10
 ```
+
+## 5. Using a Model in the Engine
+
+The engine never needs a model: `Classical` is the default and works on every build, including Docker images without a model file.
+
+### Modes
+| `EvalMode` | Leaf evaluation | Without a loaded model |
+|---|---|---|
+| `Classical` | Hand-written tapered evaluation | Not applicable |
+| `Neural` | Value head, converted to centipawns with `cp = -400 * log10((1 - v) / (1 + v))` from the side to move's view | Load errors are reported at `setoption` and `isready`; every `go` prints `info string error: EvalMode Neural has no loaded model; searching with Classical evaluation` |
+| `Hybrid` | `(1 - w) * classical + w * neural`, with `w = NeuralWeight / 100` | `isready` reports `model fallback active`; every `go` prints the same error line as `Neural` |
+
+`UsePolicy true` reorders moves by the policy head at nodes with depth ≥ 3 and only when a model is loaded. It sorts the existing legal move list, so the policy cannot introduce an illegal move.
+
+### Model path
+1. `setoption name ModelPath value <file>`: loads immediately and overrides everything else.
+2. The `ROOKSAC_MODEL_PATH` environment variable: a default path that is loaded when `EvalMode` switches to `Neural` or `Hybrid`.
+
+There is no command-line flag. Set `ModelPath` before `EvalMode` so that the mode change finds the model already loaded. Either order works in the end, but the reverse order prints an error first.
+
+### Validation on load
+The loader rejects a file that fails any of these checks:
+- magic `ROOKSAC2` and format version 2
+- 18 input planes and a 4240-action vocabulary
+- block and channel counts within bounds
+- payload and total file size match the header
+- no NaN or Inf weights
+- SHA-256 trailer
+
+Any load attempt first unloads the current model, so a failed reload leaves no model loaded rather than stale weights. The model is loaded once and shared by the search.
+
+### Measured cost and strength (4x32 model from section 4, Windows, MinGW `-O3`, one thread, 3 s per position)
+| Mode | Start position | Middlegame (Queen's Gambit) |
+|---|---|---|
+| Classical | depth 12, ~850k NPS | depth 10, ~710k NPS |
+| Neural (value-only forward pass) | depth 3, ~840 NPS | depth 2, ~770 NPS |
+| Hybrid | depth 4, ~1.1k NPS | depth 2, ~810 NPS |
+
+Leaf evaluation skips the 4240-wide policy layer. Before that change the neural modes measured about 500 and 410 NPS on these two positions.
+
+Match: `Hybrid` (`NeuralWeight 50`) against `Classical`, 20 games, 10 balanced opening pairs, 5+0.05: +0 =15 -5, a 37.5% score. The Elo estimate is -89 with a 95% CI of [-164, -21]. SPRT is inconclusive.
+
+The direction is clear even from this small sample. Searching about 1000 times fewer nodes costs far more than this weak value head adds, so `Classical` remains the recommended mode. Making the neural modes competitive needs a much faster forward pass, for example an efficiently updatable network, and a stronger value head. Neither exists yet.
+
+### Troubleshooting
+- `info string error: ... has no loaded model`: the path is wrong or the file was rejected. The `NeuralEvaluator error:` line on stderr gives the reason.
+- `NeuralEvaluator error: Cannot access model file`: check the path, and pass it as written. Forward slashes work on Windows.
+- `Incompatible model format`: re-export with `python -m tools.export_model`. Only format version 2 with 18 planes and 4240 actions is accepted.
+- `SHA-256 checksum mismatch` or `File size mismatch`: the file is truncated or corrupted. Copy it again or re-export it.
+- To check that native inference matches PyTorch for a model, run `research/nn/native_parity.py`. The pipeline's verify stage runs it automatically.

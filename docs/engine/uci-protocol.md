@@ -33,9 +33,9 @@ Pondering (`go ponder`, `ponderhit`) is not supported.
 - **`Hash`** (`type spin`, default: 64, min: 1, max: 1024): Transposition table size in megabytes.
 - **`EvalMode`** (`type combo`, default: `Classical`, vars: `Classical`, `Neural`, `Hybrid`):
   - `Classical`: Tapered hand-crafted evaluation (material, PSTs, pawn structure, king safety, mobility).
-  - `Neural`: Genuine neural network value prediction loaded from `.rks` format. Strict error if model is invalid.
-  - `Hybrid`: Weighted linear combination of classical and neural evaluation (`NeuralWeight` parameter). Falls back safely to classical if no model is loaded.
-- **`ModelPath`** (`type string`, default: `<empty>`): Absolute or relative filesystem path to a `.rks` binary model.
+  - `Neural`: Value prediction from a `.rks` model. Load errors are reported, and without a loaded model every `go` prints `info string error: EvalMode Neural has no loaded model; searching with Classical evaluation`.
+  - `Hybrid`: Weighted linear combination of classical and neural evaluation (`NeuralWeight` parameter). Without a model it reports `model fallback active` and prints the same per-search error line.
+- **`ModelPath`** (`type string`, default: `<empty>`): Absolute or relative filesystem path to a `.rks` binary model. Loaded immediately. A failed load unloads any previous model. The `ROOKSAC_MODEL_PATH` environment variable supplies the default path, and this option overrides it. See [ML docs, section 5](../ml/README.md#5-using-a-model-in-the-engine).
 - **`UsePolicy`** (`type check`, default: `false`): When enabled, uses neural policy logits to refine move ordering among moves of the same tactical tier.
 - **`NeuralWeight`** (`type spin`, default: 50, min: 0, max: 100): Percentage weight given to neural evaluation in Hybrid mode.
 
