@@ -86,14 +86,11 @@ UCI protocol adherence rules:
 
 ## 4. Backend Architecture (`app/backend/`)
 
-- **Framework**: FastAPI (Python 3.10+ / 3.14 compatible).
-- **Process Orchestration (`app/backend/engine/wrapper.py`)**: Spawns engine subprocess (`rooksac.exe` or `rooksac`), communicates via asynchronous pipes using UCI protocol.
-- **Endpoints**:
-    - `GET /health`: Health and engine readiness check.
-    - `POST /api/game/new`: Starts a new game session.
-    - `POST /api/game/move`: Validates user move, queries engine via UCI, returns bot move and updated FEN.
-    - `POST /api/analysis`: Runs deep analysis on a position FEN.
-    - `WS /ws/play`: Real-time WebSocket game loop.
+- **Framework**: FastAPI, run by a single uvicorn process.
+- **Process orchestration (`engine_manager.py`)**: `BoundedEnginePool` keeps a fixed number of persistent engine processes and a bounded wait queue. Each job uses one worker exclusively, has a deadline, and kills its process if cancelled.
+- **Endpoints** (under `/api/v1`): `GET /live`, `GET /ready`, `GET /health`, `POST /analysis`, `POST /pgn/import`, `WS /ws/analysis`.
+
+Details: [backend/README.md](backend/README.md).
 
 ---
 
