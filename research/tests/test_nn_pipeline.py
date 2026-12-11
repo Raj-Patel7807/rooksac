@@ -178,10 +178,13 @@ class TestNeuralPipeline(unittest.TestCase):
         val_ids = {g["game_id"] for g in val}
         test_ids = {g["game_id"] for g in test}
 
-        # Check total counts
-        self.assertEqual(len(train_ids), 70)
-        self.assertEqual(len(val_ids), 15)
-        self.assertEqual(len(test_ids), 15)
+        # Every game is assigned once; proportions follow the ratios approximately (hash split)
+        self.assertEqual(len(train_ids) + len(val_ids) + len(test_ids), 100)
+        self.assertTrue(55 <= len(train_ids) <= 85)
+
+        # Assignment depends only on the game id and seed, not on input order
+        again = split_dataset(list(reversed(games)), train_ratio=0.7, val_ratio=0.15)
+        self.assertEqual({g["game_id"] for g in again[0]}, train_ids)
 
         # Ensure zero leakage between splits
         self.assertTrue(train_ids.isdisjoint(val_ids))

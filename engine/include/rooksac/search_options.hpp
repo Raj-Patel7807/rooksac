@@ -76,6 +76,12 @@ struct SearchOptions {
     /// by this score, producing better cutoffs in subsequent iterations.
     bool historyHeuristic = true;
 
+    /// \brief Extend the search by one ply at nodes where the side to move is in check.
+    bool checkExtension = true;
+
+    /// \brief Plies from the root beyond which check extensions are no longer applied.
+    static constexpr std::uint32_t kMaxExtensionPly = 64;
+
     /// \brief Enable policy network guidance in move ordering.
     /// When true and policy logits are available, they refine ranking within tactical tiers.
     bool usePolicy = false;
@@ -96,6 +102,7 @@ struct SearchOptions {
         opts.lmr                = false;
         opts.killerMoves        = false;
         opts.historyHeuristic   = false;
+        opts.checkExtension     = false;
         opts.usePolicy          = false;
         return opts;
     }

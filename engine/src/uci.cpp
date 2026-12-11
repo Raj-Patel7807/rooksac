@@ -4,10 +4,12 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "rooksac/benchmark.hpp"
@@ -144,7 +146,13 @@ std::optional<Move> parseMove(Position& position, std::string_view moveStr) {
 }
 
 EngineSession::EngineSession(std::istream& inStream, std::ostream& outStream, std::ostream& errStream)
-    : in_(inStream), out_(outStream), err_(errStream) {}
+    : in_(inStream), out_(outStream), err_(errStream) {
+    // ROOKSAC_MODEL_PATH supplies a default model path; "setoption name ModelPath" overrides it.
+    // The model is loaded lazily when EvalMode Neural or Hybrid is selected.
+    if (const char* envPath = std::getenv("ROOKSAC_MODEL_PATH"); envPath != nullptr) {
+        modelPath_ = envPath;
+    }
+}
 
 EngineSession::~EngineSession() {
     stopSearch();
@@ -242,6 +250,7 @@ void EngineSession::handleUciNewGame() {
     stopSearch();
     joinSearch();
     position_ = Position::startPosition();
+    gameHistory_.clear();
     ttable_.clear();
 }
 
@@ -254,9 +263,12 @@ void EngineSession::handlePosition(std::string_view args) {
         return;
     }
 
+    // Build the new position on locals so a bad command leaves the current one unchanged.
+    Position position;
+    std::vector<std::uint64_t> history;
     std::size_t moveIndex = 0;
     if (tokens[0] == "startpos") {
-        position_ = Position::startPosition();
+        position = Position::startPosition();
         moveIndex = 1;
     } else if (tokens[0] == "fen") {
         // Collect FEN tokens until "moves" or end
@@ -273,7 +285,7 @@ void EngineSession::handlePosition(std::string_view args) {
             err_ << "info string invalid FEN: " << fenStr << '\n';
             return;
         }
-        position_ = *posOpt;
+        position = *posOpt;
         moveIndex = i;
     } else {
         err_ << "info string malformed position command\n";
@@ -283,15 +295,19 @@ void EngineSession::handlePosition(std::string_view args) {
     if (moveIndex < tokens.size() && tokens[moveIndex] == "moves") {
         ++moveIndex;
         for (std::size_t i = moveIndex; i < tokens.size(); ++i) {
-            auto mOpt = parseMove(position_, tokens[i]);
+            auto mOpt = parseMove(position, tokens[i]);
             if (!mOpt.has_value()) {
                 err_ << "info string illegal or malformed move: " << tokens[i] << '\n';
                 return;
             }
+            history.push_back(position.zobristHash());
             UndoState undo;
-            static_cast<void>(position_.makeMove(*mOpt, undo));
+            static_cast<void>(position.makeMove(*mOpt, undo));
         }
     }
+
+    position_ = position;
+    gameHistory_ = std::move(history);
 }
 
 void EngineSession::handleGo(std::string_view args) {
@@ -361,6 +377,7 @@ void EngineSession::handleGo(std::string_view args) {
     stopToken_.reset();
     isSearching_.store(true, std::memory_order_relaxed);
 
+    limits.gameHistory = gameHistory_;
     searchThread_ = std::make_unique<std::thread>(&EngineSession::searchWorker, this, limits);
 }
 
@@ -382,18 +399,28 @@ void EngineSession::searchWorker(search::SearchLimits limits) {
     // Per-depth callback: emit UCI info lines after each completed iteration.
     const auto searchStart = std::chrono::steady_clock::now();
     const search::DepthCallback infoCallback = [&](std::uint32_t depth, std::int32_t score,
-                                                    std::uint64_t nodes, std::optional<Move> bestMove) {
+                                                    std::uint64_t nodes, const std::vector<Move>& pv) {
         const auto elapsedMs = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - searchStart).count());
         const std::uint64_t nps = (elapsedMs > 0) ? (nodes * 1000U / elapsedMs) : nodes;
-        out_ << "info depth " << depth
-             << " score cp " << score
-             << " nodes " << nodes
+        out_ << "info depth " << depth << " score ";
+        if (search::isMateScore(score)) {
+            // UCI reports mates in moves, negative when the side to move is being mated.
+            const std::int32_t plies = search::kMateScore - (score > 0 ? score : -score);
+            const std::int32_t moves = (plies + 1) / 2;
+            out_ << "mate " << (score > 0 ? moves : -moves);
+        } else {
+            out_ << "cp " << score;
+        }
+        out_ << " nodes " << nodes
              << " nps " << nps
              << " time " << elapsedMs;
-        if (bestMove.has_value()) {
-            out_ << " pv " << formatMove(*bestMove);
+        if (!pv.empty()) {
+            out_ << " pv";
+            for (const Move move : pv) {
+                out_ << ' ' << formatMove(move);
+            }
         }
         out_ << '\n';
         out_.flush();
@@ -401,6 +428,14 @@ void EngineSession::searchWorker(search::SearchLimits limits) {
 
     search::SearchOptions searchOpts{};
     searchOpts.usePolicy = usePolicy_;
+
+    // Never fall back silently: a neural mode without a loaded model is reported on every search.
+    if (evalMode_ != neural::EvalMode::Classical && !neural::getGlobalNeuralEvaluator().isLoaded()) {
+        out_ << "info string error: EvalMode "
+             << (evalMode_ == neural::EvalMode::Neural ? "Neural" : "Hybrid")
+             << " has no loaded model; searching with Classical evaluation\n";
+        out_.flush();
+    }
 
     const auto leafEvaluator = [this](const Position& pos) -> std::int32_t {
         if (evalMode_ == neural::EvalMode::Classical) {

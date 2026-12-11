@@ -26,6 +26,7 @@ struct EvalBreakdown {
     Score pawns{};
     Score kingSafety{};
     Score piecesAndMobility{};
+    Score endgame{};
     std::int32_t phase = 0;
     std::int32_t blendedTotal = 0;
     std::int32_t sideToMoveScore = 0;
@@ -47,6 +48,17 @@ struct EvalBreakdown {
 
 /// \brief Evaluates piece mobility and activity (bishop pair, open rooks, safe mobility).
 [[nodiscard]] Score evaluatePiecesAndMobility(const Position& position, const EvalParameters& params) noexcept;
+
+/// \brief Evaluates endgame technique terms (endgame component only).
+///
+/// Mop-up: when one side has no pawns and is down at least a rook's worth of pieces, the
+/// stronger side is rewarded for driving the defending king to the edge and bringing its own
+/// king closer, which is what converting KQK, KRK and similar endings requires.
+///
+/// Passed pawns: kings are scored by their distance to the square in front of each passed pawn
+/// (weighted by how far it has advanced), a pawn that a bare king can no longer catch (rule of
+/// the square) gets a large bonus, and a rook behind its own passed pawn a small one.
+[[nodiscard]] Score evaluateEndgame(const Position& position, const EvalParameters& params) noexcept;
 
 /// \brief Full tapered classical evaluation in centipawns from the perspective of White (positive favors White).
 [[nodiscard]] std::int32_t evaluate(

@@ -154,6 +154,12 @@ class TestTrainingPipeline(unittest.TestCase):
         )
 
         last_ckpt = os.path.join(out_run, "last.pt")
+        # last.pt must carry the best validation loss so a resumed run does not forget it
+        last_best = torch.load(last_ckpt, map_location="cpu", weights_only=False)["best_metric"]
+        best_best = torch.load(os.path.join(out_run, "best.pt"), map_location="cpu", weights_only=False)["best_metric"]
+        self.assertEqual(last_best, best_best)
+        self.assertNotEqual(last_best, float("inf"))
+
         # Resume for 2 more epochs (total 4)
         summary_resumed = run_training_pipeline(
             train_dataset=train_ds,

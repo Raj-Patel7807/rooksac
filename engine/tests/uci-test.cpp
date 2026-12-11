@@ -315,11 +315,13 @@ void testUciNeuralConfigurationAndOptions() {
 
         const std::string s = out.str();
         require(s.find("fallback active") != std::string::npos, "Emits fallback active message");
+        require(s.find("has no loaded model; searching with Classical") != std::string::npos,
+                "Search reports the classical fallback instead of hiding it");
         require(s.find("bestmove ") != std::string::npos, "Search completes and emits bestmove under fallback");
     }
 
     // 4. Valid Model Loading and Search in Neural & Hybrid modes
-    const std::string validModel = "research/checkpoints/model_test.rks";
+    const std::string validModel = std::string(ROOKSAC_SOURCE_DIR) + "/research/checkpoints/model_test.rks";
     if (std::ifstream(validModel).good()) {
         std::istringstream in("setoption name ModelPath value " + validModel + "\n"
                               "setoption name EvalMode value Neural\n"
@@ -360,12 +362,59 @@ void testUciNeuralConfigurationAndOptions() {
 
 }  // namespace
 
+void testPositionCommandIsTransactional() {
+    std::istringstream in;
+    std::ostringstream out;
+    std::ostringstream err;
+    uci::EngineSession session(in, out, err);
+
+    session.processCommand("position startpos moves e2e4");
+    const std::string before = session.currentPosition().toFen();
+    // The second move is illegal: the whole command must be rejected, not half-applied.
+    session.processCommand("position startpos moves d2d4 d2d4");
+    require(session.currentPosition().toFen() == before, "Rejected position command leaves position unchanged");
+    session.processCommand("position fen not_a_fen moves e2e4");
+    require(session.currentPosition().toFen() == before, "Invalid FEN leaves position unchanged");
+}
+
+void testGameHistoryRepetitionThroughUci() {
+    // Black is a queen down; after 1...Nf6 2.Nf3 Ng8 3.Ng1, replying 3...Nf6 repeats an
+    // earlier game position, so the engine should take the draw.
+    std::istringstream in;
+    std::ostringstream out;
+    std::ostringstream err;
+    uci::EngineSession session(in, out, err);
+
+    session.processCommand(
+        "position fen rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1 moves g8f6 g1f3 f6g8 f3g1");
+    session.processCommand("go depth 4");
+    session.joinSearch();
+
+    const std::string output = out.str();
+    require(output.find("bestmove g8f6") != std::string::npos, "Engine repeats the earlier position when losing");
+    require(output.find("depth 4 score cp 0 ") != std::string::npos, "Repetition is reported as a draw score");
+
+    // Mate scores use UCI "score mate N" in moves (negative when the side to move is mated).
+    std::istringstream mateIn;
+    std::ostringstream mateOut;
+    std::ostringstream mateErr;
+    uci::EngineSession mateSession(mateIn, mateOut, mateErr);
+    mateSession.processCommand("position fen 6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1");
+    mateSession.processCommand("go depth 3");
+    mateSession.joinSearch();
+    const std::string mates = mateOut.str();
+    require(mates.find("score mate 1 ") != std::string::npos, "Mate in one is reported as score mate 1");
+    require(mates.find("score cp 29999") == std::string::npos, "Mate scores are not reported in centipawns");
+}
+
 int main() {
     testMoveFormattingAndParsing();
     testUciHandshakeAndReady();
     testPositionStartposAndMoves();
     testPositionFenAndMoves();
     testMalformedInputHandling();
+    testPositionCommandIsTransactional();
+    testGameHistoryRepetitionThroughUci();
     testGoDepthAndBestMove();
     testGoMovetimeAndClock();
     testNumericParsingRobustness();

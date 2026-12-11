@@ -68,7 +68,6 @@ add_library(rooksac_core
     engine/src/move_order.cpp
     engine/src/movegen.cpp
     engine/src/neural_evaluator.cpp
-    engine/src/nnue.cpp
     engine/src/perft.cpp
     engine/src/position.cpp
     engine/src/search.cpp
@@ -144,11 +143,23 @@ rooksac_configure_warnings(rooksac_eval_test)
 rooksac_configure_sanitizers(rooksac_eval_test)
 rooksac_configure_clang_tidy(rooksac_eval_test)
 
+add_executable(rooksac_endgame_test engine/tests/endgame-test.cpp)
+target_link_libraries(rooksac_endgame_test PRIVATE rooksac_core)
+rooksac_configure_warnings(rooksac_endgame_test)
+rooksac_configure_sanitizers(rooksac_endgame_test)
+rooksac_configure_clang_tidy(rooksac_endgame_test)
+
 add_executable(rooksac engine/apps/rooksac_main.cpp)
 target_link_libraries(rooksac PRIVATE rooksac_core)
 rooksac_configure_warnings(rooksac)
 rooksac_configure_sanitizers(rooksac)
 rooksac_configure_clang_tidy(rooksac)
+
+add_executable(rooksac_nn_probe engine/apps/rooksac_nn_probe_main.cpp)
+target_link_libraries(rooksac_nn_probe PRIVATE rooksac_core)
+rooksac_configure_warnings(rooksac_nn_probe)
+rooksac_configure_sanitizers(rooksac_nn_probe)
+rooksac_configure_clang_tidy(rooksac_nn_probe)
 
 add_executable(rooksac_bench engine/apps/rooksac_bench_main.cpp)
 target_link_libraries(rooksac_bench PRIVATE rooksac_core)
@@ -168,11 +179,6 @@ rooksac_configure_warnings(rooksac_neural_eval_test)
 rooksac_configure_sanitizers(rooksac_neural_eval_test)
 rooksac_configure_clang_tidy(rooksac_neural_eval_test)
 
-add_executable(rooksac_nnue_test engine/tests/nnue-test.cpp)
-target_link_libraries(rooksac_nnue_test PRIVATE rooksac_core)
-rooksac_configure_warnings(rooksac_nnue_test)
-rooksac_configure_sanitizers(rooksac_nnue_test)
-rooksac_configure_clang_tidy(rooksac_nnue_test)
 
 add_executable(rooksac_benchmark_test engine/tests/benchmark-test.cpp)
 target_link_libraries(rooksac_benchmark_test PRIVATE rooksac_core)
@@ -186,6 +192,12 @@ rooksac_configure_warnings(rooksac_tactical_test)
 rooksac_configure_sanitizers(rooksac_tactical_test)
 rooksac_configure_clang_tidy(rooksac_tactical_test)
 
+# Tests that read repository data files locate them from the source tree, so they
+# work regardless of where the build directory is.
+foreach(data_test rooksac_neural_eval_test rooksac_tactical_test rooksac_uci_test)
+    target_compile_definitions(${data_test} PRIVATE ROOKSAC_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+endforeach()
+
 if(BUILD_TESTING)
     add_test(NAME rooksac.build-smoke COMMAND rooksac_build_smoke_test)
     add_test(NAME rooksac.core-types COMMAND rooksac_core_types_test)
@@ -197,9 +209,9 @@ if(BUILD_TESTING)
     add_test(NAME rooksac.uci COMMAND rooksac_uci_test)
     add_test(NAME rooksac.zobrist_tt COMMAND rooksac_zobrist_tt_test)
     add_test(NAME rooksac.eval COMMAND rooksac_eval_test)
+    add_test(NAME rooksac.endgame COMMAND rooksac_endgame_test)
     add_test(NAME rooksac.tuning COMMAND rooksac_tuning_test)
     add_test(NAME rooksac.neural_eval COMMAND rooksac_neural_eval_test)
-    add_test(NAME rooksac.nnue COMMAND rooksac_nnue_test)
     add_test(NAME rooksac.benchmark COMMAND rooksac_benchmark_test)
     add_test(NAME rooksac.tactical COMMAND rooksac_tactical_test)
 endif()

@@ -36,33 +36,41 @@ struct SearchContext {
     // Active search options for this invocation.
     SearchOptions options;
 
-    // Search-path position history for repetition detection.
-    // Stack-allocated array of Zobrist keys along the current search branch.
-    static constexpr std::size_t kMaxPathPlies = 256;
+    // Zobrist keys of earlier game positions followed by the current search branch.
+    // Invariant: while a node is searched, the last stored key is that node's own key.
+    static constexpr std::size_t kMaxPathPlies = 512;
     std::array<std::uint64_t, kMaxPathPlies> historyPath{};
     std::size_t historyLen = 0;
+    std::size_t droppedKeys = 0;      // pushes beyond capacity, so pops stay balanced
+    std::size_t repetitionFloor = 0;  // oldest index a repetition may match (reset by null moves)
 
     void pushKey(std::uint64_t key) noexcept {
         if (historyLen < kMaxPathPlies) {
             historyPath[historyLen++] = key;
+        } else {
+            ++droppedKeys;
         }
     }
 
     void popKey() noexcept {
-        if (historyLen > 0) {
+        if (droppedKeys > 0) {
+            --droppedKeys;
+        } else if (historyLen > 0) {
             --historyLen;
         }
     }
 
-    [[nodiscard]] bool isRepetition(std::uint64_t key, std::uint32_t halfmoveClock) const noexcept {
-        if (historyLen == 0 || halfmoveClock < 2) {
+    /// True if the current node's position occurred earlier with the same side to move,
+    /// no further back than the last irreversible move (halfmove clock) or null move.
+    [[nodiscard]] bool isRepetition(std::uint32_t halfmoveClock) const noexcept {
+        if (droppedKeys > 0 || historyLen < 3) {
             return false;
         }
-        // Positions can only repeat every 2 plies (same side to move).
-        // The halfmove clock bounds how far back irreversible moves occurred.
-        const std::size_t maxLookback = std::min(historyLen, static_cast<std::size_t>(halfmoveClock));
-        for (std::size_t i = 2; i <= maxLookback; i += 2) {
-            if (historyPath[historyLen - i] == key) {
+        const std::size_t current = historyLen - 1;
+        const std::size_t maxLookback =
+            std::min(current - repetitionFloor, static_cast<std::size_t>(halfmoveClock));
+        for (std::size_t back = 2; back <= maxLookback; back += 2) {
+            if (historyPath[current - back] == historyPath[current]) {
                 return true;
             }
         }
@@ -286,7 +294,7 @@ std::int32_t alphaBetaInternal(
     const std::uint64_t hash = position.zobristHash();
 
     // 1. Search-path repetition check (non-root nodes)
-    if (ply > 0 && context && context->isRepetition(hash, position.halfmoveClock())) {
+    if (ply > 0 && context && context->isRepetition(position.halfmoveClock())) {
         return kDrawScore;
     }
 
@@ -333,12 +341,21 @@ std::int32_t alphaBetaInternal(
         return kDrawScore;
     }
 
+    const bool inCheck = movegen::isInCheck(position);
+
+    // Check extension: a side in check has few legal replies, so searching them one ply deeper is
+    // cheap and keeps forced sequences of checks from being cut off at the horizon. Capped by ply so
+    // long checking sequences cannot grow the path without bound.
+    if (inCheck && context && context->options.checkExtension &&
+        ply < SearchOptions::kMaxExtensionPly) {
+        ++depth;
+    }
+
     // 4. Leaf node: transition to Quiescence search
     if (depth == 0) {
         return quiescenceInternal(position, alpha, beta, ply, stats, evaluator, context);
     }
 
-    const bool inCheck  = movegen::isInCheck(position);
     const bool isPvNode = (beta - alpha > 1);  // True when window is wider than null-window
 
     // ── Null-move pruning ─────────────────────────────────────────────────
@@ -362,11 +379,21 @@ std::int32_t alphaBetaInternal(
         if (nonPawnCount >= minPieces && depth >= nmpR + 1) {
             UndoState undo;
             position.makeNullMove(undo);
+            // A null move is not a real move: no repetition may span it.
+            const std::size_t savedFloor = context ? context->repetitionFloor : 0;
+            if (context) {
+                context->pushKey(position.zobristHash());
+                context->repetitionFloor = context->historyLen - 1;
+            }
 
             const std::uint32_t reducedDepth = depth - 1 - nmpR;
             const std::int32_t nullScore = -alphaBetaInternal(
                 position, -beta, -(beta - 1), reducedDepth, ply + 1, stats, evaluator, context);
 
+            if (context) {
+                context->popKey();
+                context->repetitionFloor = savedFloor;
+            }
             position.unmakeNullMove(undo);
 
             if (context && context->aborted) {
@@ -518,6 +545,39 @@ std::int32_t alphaBetaInternal(
 }
 
 }  // namespace
+
+/// Follows best moves stored in the transposition table from the root, keeping only legal
+/// moves and stopping at a repeated position, so the line is always playable.
+std::vector<Move> extractPv(Position& position, const tt::TranspositionTable* ttable, Move firstMove) {
+    constexpr std::size_t kMaxPvLength = 32;
+    std::vector<Move> pv{firstMove};
+    std::vector<UndoState> undos(1);
+    std::vector<std::uint64_t> seen{position.zobristHash()};
+
+    (void)position.makeMove(firstMove, undos.back());
+    while (ttable != nullptr && pv.size() < kMaxPvLength) {
+        if (std::find(seen.begin(), seen.end(), position.zobristHash()) != seen.end()) {
+            break;
+        }
+        seen.push_back(position.zobristHash());
+        const auto probe = ttable->probe(position.zobristHash(), 0);
+        if (!probe.hit || !probe.move.has_value()) {
+            break;
+        }
+        MoveList legal;
+        movegen::generateLegalMoves(position, legal);
+        if (!legal.contains(*probe.move)) {
+            break;
+        }
+        pv.push_back(*probe.move);
+        undos.emplace_back();
+        (void)position.makeMove(pv.back(), undos.back());
+    }
+    for (std::size_t i = pv.size(); i-- > 0;) {
+        position.unmakeMove(pv[i], undos[i]);
+    }
+    return pv;
+}
 
 // ─── Public API ───────────────────────────────────────────────────────────────
 
@@ -687,7 +747,14 @@ SearchResult search(
         context.deadline = context.startTime + std::chrono::milliseconds(alloc.maximumTimeMs);
     }
 
-    // Initialize root position in search history path
+    // Seed earlier game positions (only those since the last irreversible move can
+    // repeat), then the root position.
+    const std::size_t relevantHistory =
+        std::min({limits.gameHistory.size(), static_cast<std::size_t>(position.halfmoveClock()),
+                  SearchContext::kMaxPathPlies / 2});
+    for (std::size_t i = limits.gameHistory.size() - relevantHistory; i < limits.gameHistory.size(); ++i) {
+        context.pushKey(limits.gameHistory[i]);
+    }
     context.pushKey(position.zobristHash());
 
     SearchResult lastCompletedResult;
@@ -809,37 +876,17 @@ SearchResult search(
                 break;
             }
 
-            // Aspiration window result analysis with progressive widening:
-            // - Fail-low (score <= aspirationAlpha): widen low side, double delta
-            // - Fail-high (score >= aspirationBeta): widen high side, double delta
-            // - Two consecutive failures: fall back to full window
-            // - Within window: done
-            if (options.aspirationWindows && currentDepth >= 2 &&
-                aspirationAlpha != -kInfinity && aspirationBeta != kInfinity) {
-                if (iterationBestScore <= aspirationAlpha) {
-                    // Fail-low: widen downward progressively
-                    aspirationDelta *= 2;
-                    aspirationAlpha = aspirationAlpha - aspirationDelta;
-                    if (aspirationAlpha < -kInfinity / 2) {
-                        aspirationAlpha = -kInfinity;
-                    }
-                    // If we've already opened the window fully, stop re-searching
-                    if (aspirationAlpha == -kInfinity) {
-                        aspirationDone = true;
-                    }
-                } else if (iterationBestScore >= aspirationBeta) {
-                    // Fail-high: widen upward progressively
-                    aspirationDelta *= 2;
-                    aspirationBeta = aspirationBeta + aspirationDelta;
-                    if (aspirationBeta > kInfinity / 2) {
-                        aspirationBeta = kInfinity;
-                    }
-                    if (aspirationBeta == kInfinity) {
-                        aspirationDone = true;
-                    }
-                } else {
-                    aspirationDone = true;
-                }
+            // Aspiration window result: a score on or outside a finite bound is only a bound,
+            // so widen that side (doubling the step, eventually to infinity) and search again.
+            // The iteration is accepted only once the score lies strictly inside the window.
+            if (iterationBestScore <= aspirationAlpha && aspirationAlpha > -kInfinity) {
+                aspirationDelta *= 2;
+                aspirationAlpha = (aspirationAlpha - aspirationDelta < -kInfinity / 2)
+                                      ? -kInfinity : aspirationAlpha - aspirationDelta;
+            } else if (iterationBestScore >= aspirationBeta && aspirationBeta < kInfinity) {
+                aspirationDelta *= 2;
+                aspirationBeta = (aspirationBeta + aspirationDelta > kInfinity / 2)
+                                     ? kInfinity : aspirationBeta + aspirationDelta;
             } else {
                 aspirationDone = true;
             }
@@ -852,6 +899,7 @@ SearchResult search(
 
         // Iteration fully completed: update lastCompletedResult
         lastCompletedResult.bestMove     = iterationBestMove;
+        lastCompletedResult.pv           = extractPv(position, ttable, *iterationBestMove);
         lastCompletedResult.score        = iterationBestScore;
         lastCompletedResult.completedDepth = currentDepth;
         pvMove = iterationBestMove;
@@ -859,7 +907,7 @@ SearchResult search(
         // Notify caller of completed iteration (e.g. to emit UCI info lines)
         if (depthCallback) {
             (*depthCallback)(currentDepth, iterationBestScore,
-                             lastCompletedResult.stats.nodes, iterationBestMove);
+                             lastCompletedResult.stats.nodes, lastCompletedResult.pv);
         }
 
         // Store root position in TT

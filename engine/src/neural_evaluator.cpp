@@ -155,6 +155,11 @@ std::int32_t valueToCentipawns(float value, float K) noexcept {
 }
 
 bool NeuralEvaluator::loadModel(std::string_view modelPath, bool allowFallback) {
+    // Any load attempt unloads the previous model first, so a failed load can never leave
+    // stale metadata pointing at partially overwritten weights.
+    metadata_ = ModelMetadata{};
+    fallbackMode_ = false;
+
     if (modelPath.empty()) {
         if (allowFallback) {
             metadata_.isLoaded = false;
@@ -417,6 +422,11 @@ bool NeuralEvaluator::loadModel(std::string_view modelPath, bool allowFallback) 
 }
 
 std::pair<float, std::vector<float>> NeuralEvaluator::forwardPass(const FeatureTensor& input) const {
+    return forwardImpl(input, /*computePolicy=*/true);
+}
+
+std::pair<float, std::vector<float>> NeuralEvaluator::forwardImpl(const FeatureTensor& input,
+                                                                  bool computePolicy) const {
     if (!metadata_.isLoaded) {
         return {0.0f, std::vector<float>(kActionVocabSize, 0.0f)};
     }
@@ -445,12 +455,15 @@ std::pair<float, std::vector<float>> NeuralEvaluator::forwardPass(const FeatureT
         }
     }
 
-    // Policy head: conv 1x1 (16 channels) -> dense numActions
-    std::vector<float> pConvOut(16 * 64);
-    conv2d(buf1.data(), C, 8, 8, policyConvW_.data(), policyConvB_.data(), 16, 1, pConvOut.data(), /*applyRelu=*/true);
-
-    std::vector<float> policyLogits(kActionVocabSize);
-    dense(pConvOut.data(), 16 * 64, policyFcW_.data(), policyFcB_.data(), kActionVocabSize, policyLogits.data(), /*applyRelu=*/false);
+    // Policy head: conv 1x1 (16 channels) -> dense numActions. Skipped for value-only
+    // leaf evaluation, where the 4240-wide dense layer would dominate the cost.
+    std::vector<float> policyLogits;
+    if (computePolicy) {
+        std::vector<float> pConvOut(16 * 64);
+        conv2d(buf1.data(), C, 8, 8, policyConvW_.data(), policyConvB_.data(), 16, 1, pConvOut.data(), /*applyRelu=*/true);
+        policyLogits.resize(kActionVocabSize);
+        dense(pConvOut.data(), 16 * 64, policyFcW_.data(), policyFcB_.data(), kActionVocabSize, policyLogits.data(), /*applyRelu=*/false);
+    }
 
     // Value head: conv 1x1 (4 channels) -> dense 64 -> dense 1 -> tanh
     std::vector<float> vConvOut(4 * 64);
@@ -484,8 +497,7 @@ std::int32_t NeuralEvaluator::evaluateSideToMove(const Position& position) const
         return eval::evaluateSideToMove(position);
     }
     const FeatureTensor tensor = encodePosition(position);
-    const auto [vWhite, _] = forwardPass(tensor);
-    (void)_;
+    const float vWhite = forwardImpl(tensor, /*computePolicy=*/false).first;
     const float vStm = (position.sideToMove() == Color::White) ? vWhite : -vWhite;
     return valueToCentipawns(vStm);
 }

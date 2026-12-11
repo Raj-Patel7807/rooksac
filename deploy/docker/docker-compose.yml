@@ -9,12 +9,15 @@ services:
             - ENVIRONMENT=production
             - PORT=8000
             - ENGINE_BINARY_PATH=/opt/rooksac/bin/rooksac
-            - ENGINE_MODEL_PATH=/opt/rooksac/models/model_test.rks
-            - ENGINE_EVAL_MODE=Neural
+            # Classical needs no model. For Neural/Hybrid, mount a model (see volumes) and set its path.
+            - ENGINE_EVAL_MODE=Classical
+            - ENGINE_MODEL_PATH=
             - ENGINE_USE_POLICY=false
             - MAX_CONCURRENT_WORKERS=4
             - JOB_TIMEOUT_SECONDS=30.0
             - ALLOWED_ORIGINS=http://localhost:8080,http://127.0.0.1:8080,http://localhost:3000,http://127.0.0.1:3000
+        # volumes:
+        #     - ./models:/opt/rooksac/models:ro
         networks:
             - internal-net
         expose:

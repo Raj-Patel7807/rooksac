@@ -1,21 +1,43 @@
 # Testing
 
-## Philosophy
+Tests establish confidence in actual behaviour; documentation and a passing compile do not. Add the smallest useful test at the layer where a regression can be isolated, keep a reproduction for every fixed defect, and record what was run.
 
-Tests establish confidence in actual behavior; documentation and a passing compile do not. Add the smallest useful test at the layer where a regression can be isolated, retain discovered regressions, and record what was run.
+## Suites
 
-## Planned test layers
+| Suite | Location | Covers |
+| --- | --- | --- |
+| C++ (CTest, 15 targets) | `engine/tests/` | core types, position/FEN, make/unmake, move generation, perft, agents, search, tactics, UCI, Zobrist/TT, evaluation, endgame conversion, tuning, native inference, benchmark |
+| Backend | `app/backend/tests/` | health, analysis contract, validation, rate limiting, queue/timeout errors, WebSocket origin, pool lifecycle |
+| Research | `research/tests/` | PGN extraction and splitting, feature encoding, training loop, export parity |
+| Tools | `tools/tests/` | model download verification, Dockerfile static checks |
+| Frontend (Vitest) | `app/frontend/src/test/` | API client, WebSocket client, env config, components |
 
-- **Unit tests:** Position state, parsing, attack logic, evaluation terms, hash updates, and isolated utilities.
-- **Integration tests:** Position-to-search behavior, make/unmake paths, and later UCI transcripts.
-- **Regression tests:** A permanent reproduction for every fixed defect where practical.
-- **Position validation:** FEN parsing, state invariants, and known legal edge cases.
-- **Move generation:** Perft and divide output against published reference positions.
-- **Search:** Deterministic node/depth-limited positions, mate and draw semantics, and stop behavior.
-- **Protocol:** Commands, option handling, output ordering, and cancellation once UCI exists.
+Commands are in the [development guide](../DEVELOPMENT.md); the latest recorded results are in [project status](../PROJECT_STATUS.md).
 
-## Tooling and edge cases
+## Rules correctness matrix
 
-Future C++ builds should support warnings and sanitizers where platform/toolchain availability permits. Prioritize memory safety, undefined behavior, state restoration, pinned pieces, checks, castling, en passant, promotions, terminal positions, malformed input, and time interruption.
+| Rule / invariant | Where it is tested |
+| --- | --- |
+| Square, piece and 16-bit move encoding | `rooksac.core-types` |
+| FEN syntax, semantic validation, round trip | `rooksac.position` (`testFenCorpus`, `testSemanticFenValidation`) |
+| Attacks, sliders with blockers, pseudo-legal moves | `rooksac.movegen` |
+| Legal moves: pins, checks, double check, evasions | `rooksac.perft` reference suite and regression corpus |
+| Castling: rights, through/into/out of check, lost by capture | `rooksac.perft` reference suite (castling cases), `testSpecialRulesRegressionCorpus` |
+| En passant incl. pinned and discovered-check cases | `rooksac.perft` reference suite, `testSpecialRulesRegressionCorpus` |
+| Promotions and underpromotions | `rooksac.perft`, `rooksac.uci` (`testMoveFormattingAndParsing`) |
+| Make/unmake restores every field and the hash | `rooksac.perft` (`verifyTreeInvariants`), `rooksac.position` |
+| Incremental Zobrist = full recomputation | `rooksac.perft` (`verifyTreeInvariants`), `rooksac.zobrist_tt` |
+| Checkmate, stalemate, fifty-move rule | `rooksac.perft` (`testCheckmateAndStalemate`), `rooksac.search` |
+| Insufficient material | `rooksac.eval` |
+| Repetition (search path and game history) | `rooksac.search` (`testSearchPathRepetitionDetection`), `rooksac.uci` (`testGameHistoryRepetitionThroughUci`) |
+| UCI move parsing, malformed and illegal input, all-or-nothing `position` | `rooksac.uci` |
 
-The current CTest suite contains a build-system smoke test, exhaustive core-primitive coverage for square mapping, algebraic coordinates, masks, bit operations, piece encoding, and move encoding, position state testing covering FEN round trips, malformed FEN error handling, and exact make/unmake reversibility, move generation tests covering piece attacks, ray-stepping sliders with blockers, attack detection, and pseudo-legal move generation across pawn pushes, captures, promotions, en-passant, and castling, an authoritative perft suite certifying legal move generation against canonical Chess Programming Wiki suites across depths 1 through 4, baseline agent tests verifying deterministic seeding, legality of selected moves, material balance scoring, greedy free captures, documented greedy capture weaknesses, and automated match play, search tests verifying terminal state detection, mate-distance scoring, color symmetry, depth-2 greedy weakness avoidance, make/unmake invariants, staged move ordering priorities, differential Minimax vs Alpha-Beta equivalence across depths 1 through 3, fail-low/fail-high/exact bounds, node reduction benchmarks, quiescence tactical horizon (hanging piece recapture), check-evasion in quiescence, iterative deepening fallback on pre-signaled stop, cooperative stop token, time manager allocation (fixed time, normal clock, emergency clock), node limit interruption, and search determinism, UCI protocol tests covering move coordinate formatting/parsing, handshake (`uci`, `isready`), board setup (`position startpos`, `position fen`, with moves sequences), search invocation (`go depth`, `go movetime`, clock controls), search interruption (`stop`), clean termination (`quit`), defensive error routing to stderr, and strict stdout protocol compliance, Zobrist hashing & transposition table tests certifying incremental hash vs recomputation identity across random walks, distinct key guarantees across state dimensions, TT bound handling (exact, lower, upper), mate score normalization, memory bounding, and search outcome equivalence with TT enabled, and classical tapered evaluation tests verifying starting position symmetry, colour inversion symmetry, pawn structure features (doubled, isolated, passed), king safety penalties, piece activity (bishop pair, open rooks), safe mobility terms, game phase blending extremes, baseline material availability, and throughput benchmarking (>650,000 evals/sec). See [Perft](perft.md) and [build guidance](../engineering/build.md).
+Not covered: threefold-repetition adjudication in `evaluateGameState` (it has no game history; the GUI or match runner adjudicates).
+
+## Sanitizers
+
+The `clang-asan-ubsan` preset, or `-DROOKSAC_ENABLE_SANITIZERS=ON` with GCC/Clang on Linux, builds every test with AddressSanitizer and UndefinedBehaviorSanitizer. MinGW does not ship the sanitizer runtimes, so on Windows run it under WSL.
+
+## Priorities
+
+Chess correctness first: perft against published references, make/unmake and hash restoration, checks, pins, castling, en passant, promotions, terminal and draw positions, malformed FEN/UCI input, and time interruption. See [Perft](perft.md).

@@ -1,6 +1,10 @@
+#include <array>
 #include <cassert>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -11,8 +15,20 @@
 #include "rooksac/neural_evaluator.hpp"
 #include "rooksac/position.hpp"
 #include "rooksac/search.hpp"
+#include "rooksac/sha256.hpp"
 
 namespace {
+
+std::string sourcePath(const std::string& relative) {
+    return std::string(ROOKSAC_SOURCE_DIR) + "/" + relative;
+}
+
+// Locally exported test model; model files are not committed, so tests that need it skip.
+const std::string kTestModelPath = sourcePath("research/checkpoints/model_test.rks");
+
+std::string tempPath(const std::string& name) {
+    return (std::filesystem::temp_directory_path() / ("rooksac_" + name)).string();
+}
 
 using namespace rooksac;
 using namespace rooksac::neural;
@@ -41,10 +57,7 @@ void testFeatureEncodingDimensionsAndPlanes() {
 }
 
 void testGoldenPositionEncodingsMatchPython() {
-    std::ifstream file("research/tests/golden_tensors.json");
-    if (!file.is_open()) {
-        file.open("../research/tests/golden_tensors.json");
-    }
+    std::ifstream file(sourcePath("research/tests/golden_tensors.json"));
     require(file.is_open(), "golden_tensors.json file opens");
 
     std::stringstream buffer;
@@ -208,15 +221,15 @@ void testModelFormatRejectionAndIntegrityChecks() {
 
     // 1. Test truncated file rejection
     {
-        std::ofstream out("build/test_truncated.rks", std::ios::binary);
+        std::ofstream out(tempPath("test_truncated.rks"), std::ios::binary);
         out.write("ROOKSAC2", 8);
         out.close();
-        require(!evaluator.loadModel("build/test_truncated.rks", false), "Truncated header rejected");
+        require(!evaluator.loadModel(tempPath("test_truncated.rks"), false), "Truncated header rejected");
     }
 
     // 2. Test corrupted magic bytes rejection
     {
-        std::ifstream src("research/checkpoints/model_test.rks", std::ios::binary);
+        std::ifstream src(kTestModelPath, std::ios::binary);
         if (src.is_open()) {
             std::vector<char> buffer((std::istreambuf_iterator<char>(src)), std::istreambuf_iterator<char>());
             src.close();
@@ -224,16 +237,16 @@ void testModelFormatRejectionAndIntegrityChecks() {
             buffer[1] = 'A';
             buffer[2] = 'D';
             buffer[3] = '!';
-            std::ofstream out("build/test_bad_magic.rks", std::ios::binary);
+            std::ofstream out(tempPath("test_bad_magic.rks"), std::ios::binary);
             out.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));
             out.close();
-            require(!evaluator.loadModel("build/test_bad_magic.rks", false), "Bad magic rejected");
+            require(!evaluator.loadModel(tempPath("test_bad_magic.rks"), false), "Bad magic rejected");
         }
     }
 
     // 3. Test corrupted SHA-256 checksum rejection
     {
-        std::ifstream src("research/checkpoints/model_test.rks", std::ios::binary);
+        std::ifstream src(kTestModelPath, std::ios::binary);
         if (src.is_open()) {
             std::vector<char> buffer((std::istreambuf_iterator<char>(src)), std::istreambuf_iterator<char>());
             src.close();
@@ -241,32 +254,32 @@ void testModelFormatRejectionAndIntegrityChecks() {
             if (buffer.size() > 100) {
                 buffer[80] ^= 0x55;
             }
-            std::ofstream out("build/test_corrupt_weight.rks", std::ios::binary);
+            std::ofstream out(tempPath("test_corrupt_weight.rks"), std::ios::binary);
             out.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));
             out.close();
-            require(!evaluator.loadModel("build/test_corrupt_weight.rks", false), "Corrupted weight checksum mismatch rejected");
+            require(!evaluator.loadModel(tempPath("test_corrupt_weight.rks"), false), "Corrupted weight checksum mismatch rejected");
         }
     }
 
     // 4. Test trailing unexpected payload rejection
     {
-        std::ifstream src("research/checkpoints/model_test.rks", std::ios::binary);
+        std::ifstream src(kTestModelPath, std::ios::binary);
         if (src.is_open()) {
             std::vector<char> buffer((std::istreambuf_iterator<char>(src)), std::istreambuf_iterator<char>());
             src.close();
             buffer.push_back('X');
             buffer.push_back('Y');
             buffer.push_back('Z');
-            std::ofstream out("build/test_trailing_bytes.rks", std::ios::binary);
+            std::ofstream out(tempPath("test_trailing_bytes.rks"), std::ios::binary);
             out.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));
             out.close();
-            require(!evaluator.loadModel("build/test_trailing_bytes.rks", false), "Trailing payload rejected");
+            require(!evaluator.loadModel(tempPath("test_trailing_bytes.rks"), false), "Trailing payload rejected");
         }
     }
 }
 
 void testRealModelInference() {
-    const std::string modelPath = "research/checkpoints/model_test.rks";
+    const std::string modelPath = kTestModelPath;
     std::ifstream f(modelPath, std::ios::binary);
     if (!f.is_open()) {
         std::cout << "Skipping real model inference test: " << modelPath << " not found.\n";
@@ -326,6 +339,88 @@ void testPolicyOrderingOnlyRanksLegalMoves() {
     }
 }
 
+// Writes a valid 1-block, 8-channel .rks file whose convolution and dense weights are all
+// zero. The trunk output is therefore zero, so the policy logits equal the policy bias and
+// the white value equals tanh(value bias). This exercises the loaded-model path on every
+// checkout without needing a trained model.
+std::string writeSyntheticModel(const std::vector<float>& policyBias, float valueBias) {
+    constexpr std::uint32_t blocks = 1;
+    constexpr std::uint32_t ch = 8;
+    const std::uint32_t actions = static_cast<std::uint32_t>(kActionVocabSize);
+
+    std::vector<float> payload;
+    auto zeros = [&](std::size_t n) { payload.insert(payload.end(), n, 0.0f); };
+    zeros(ch * kInputChannels * 9 + ch);           // conv in
+    zeros(blocks * (2 * ch * ch * 9 + 2 * ch));    // residual blocks
+    zeros(16 * ch + 16);                           // policy conv
+    zeros(static_cast<std::size_t>(actions) * 16 * 64);  // policy dense weights
+    payload.insert(payload.end(), policyBias.begin(), policyBias.end());
+    zeros(4 * ch + 4 + 64 * 4 * 64 + 64 + 64);     // value conv, fc1, fc2 weights
+    payload.push_back(valueBias);
+
+    const std::string meta = R"({"synthetic":true})";
+    std::array<std::uint8_t, 64> header{};
+    std::memcpy(header.data(), "ROOKSAC2", 8);
+    const std::uint32_t fields[] = {2U, static_cast<std::uint32_t>(kInputChannels), blocks, ch, actions,
+                                    static_cast<std::uint32_t>(meta.size())};
+    std::memcpy(header.data() + 8, fields, sizeof(fields));
+    const std::uint64_t payloadBytes = payload.size() * sizeof(float);
+    std::memcpy(header.data() + 32, &payloadBytes, sizeof(payloadBytes));
+
+    crypto::Sha256 hasher;
+    hasher.update(header.data(), header.size());
+    hasher.update(meta.data(), meta.size());
+    hasher.update(payload.data(), payloadBytes);
+    const auto digest = hasher.finalize();
+
+    const std::string path = tempPath("synthetic_model.rks");
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(header.data()), static_cast<std::streamsize>(header.size()));
+    out.write(meta.data(), static_cast<std::streamsize>(meta.size()));
+    out.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payloadBytes));
+    out.write(reinterpret_cast<const char*>(digest.data()), static_cast<std::streamsize>(digest.size()));
+    return path;
+}
+
+void testSyntheticModelValuePolicyAndReload() {
+    auto pos = Position::startPosition();
+    MoveList legalMoves;
+    movegen::generateLegalMoves(pos, legalMoves);
+    const Move preferred = legalMoves[legalMoves.size() - 1];
+
+    std::vector<float> policyBias(kActionVocabSize, 0.0f);
+    policyBias[encodeMove(preferred)] = 5.0f;
+    policyBias[0] = 100.0f;  // a1a1 is never legal; legal masking must ignore it.
+    const std::string path = writeSyntheticModel(policyBias, std::atanh(0.5f));
+
+    NeuralEvaluator evaluator;
+    require(evaluator.loadModel(path, /*allowFallback=*/false), "Synthetic model loads strictly");
+    require(evaluator.isLoaded(), "Synthetic model is reported loaded");
+    require(evaluator.metadata().numBlocks == 1 && evaluator.metadata().channels == 8,
+            "Synthetic model dimensions are read from the header");
+
+    const auto [whiteValue, logits] = evaluator.forwardPass(encodePosition(pos));
+    require(std::abs(whiteValue - 0.5f) < 1e-6f, "Value head output equals tanh(bias)");
+    require(logits[encodeMove(preferred)] == 5.0f && logits[0] == 100.0f, "Policy logits equal the bias");
+
+    // The value is from White's perspective; the side-to-move score flips sign for Black.
+    require(evaluator.evaluateSideToMove(pos) == valueToCentipawns(0.5f), "White to move uses +value");
+    auto black = Position::fromFen("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1");
+    require(black.hasValue(), "Black-to-move FEN parses");
+    require(evaluator.evaluateSideToMove(*black) == valueToCentipawns(-0.5f), "Black to move uses -value");
+
+    const std::size_t countBefore = legalMoves.size();
+    evaluator.orderMovesByPolicy(pos, legalMoves);
+    require(legalMoves.size() == countBefore, "Policy ordering keeps every legal move");
+    require(legalMoves[0].encoded() == preferred.encoded(), "Highest-logit legal move is ordered first");
+
+    // A failed reload must unload the previous model instead of keeping stale weights.
+    require(!evaluator.loadModel("non_existent_model.rks", /*allowFallback=*/false), "Missing reload fails");
+    require(!evaluator.isLoaded(), "Failed reload leaves no model loaded");
+
+    std::filesystem::remove(path);
+}
+
 }  // namespace
 
 int main() {
@@ -338,6 +433,7 @@ int main() {
     testRealModelInference();
     testSearchRunsWithNeuralEvaluator();
     testPolicyOrderingOnlyRanksLegalMoves();
+    testSyntheticModelValuePolicyAndReload();
 
     std::cout << "All native neural evaluator tests passed successfully.\n";
     return EXIT_SUCCESS;

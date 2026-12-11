@@ -1,61 +1,81 @@
-# Frontend Application
+# Frontend
 
-The RookSac web frontend is a React + TypeScript single-page application built with Vite, located in `app/frontend/`.
+React 19 + TypeScript (strict) single-page app built with Vite, in `app/frontend/`. See [ADR 010](../decisions/ADR_010_FRONTEND_GAME_STATE.md) for the design decisions.
 
-## Architecture
+## Features
 
-The frontend is strictly a presentation and interaction layer; chess rules, search algorithms, and move selection remain authoritative in the native C++20 engine exposed via the FastAPI backend (`app/backend/`).
+- **Play.** Play against the RookSac engine or a two-player game on one device.
+  - **Setup:** in engine games, choose White, Black or random, and an engine level from 1 to 6. The levels are search depths 1, 2, 4, 6, 8 and 12. They are not ratings.
+  - **Time control:** untimed, or bullet to classical with increment. A flag fall ends the game; a timeout against a side that cannot mate is a draw.
+  - **Moves:** click-to-move or drag-and-drop with legal-move hints, a promotion chooser, and last-move and check highlights.
+  - **Keyboard:** a typed-move input accepts SAN (`Nf3`) or UCI (`g1f3`) notation.
+  - **Game controls:** resign; take back (untimed games only); draw by agreement (two-player games only, since the engine cannot accept draws); flip the board.
+  - **Review:** a SAN move list with navigation (buttons, or arrow/Home/End keys) and captured material.
+  - **Game end:** the result dialog covers checkmate, stalemate, insufficient material, threefold repetition, the fifty-move rule, resignation and time. After the game, save it to the library or copy its PGN.
+- **Analysis.** Live engine analysis over the WebSocket:
+  - Shows an evaluation bar, the score (pawns or mate, from White's view), depth, nodes, speed and time.
+  - Shows the best line in SAN, with a best-move arrow on the board.
+  - Each new position replaces the running job.
+  - Load a FEN or PGN, step through moves, play variations, or flip the board.
+  - It is labelled as study, separate from games.
+- **Games.**
+  - Import a PGN: it is checked locally with chess.js and by the backend `/pgn/import`, and limited to 2 MB.
+  - The library is stored in this browser. Each game can be opened in analysis, copied, downloaded as `.pgn` or deleted.
+- **Settings.** Board colours, coordinates, legal-move hints and sounds, stored in `localStorage`.
+- **Status.** The header shows whether the server and engine are ready. An offline or degraded server shows a banner explaining what still works. Engine errors in a game show a Retry button. An error boundary catches crashes.
 
-### Directory Structure
+## Structure
 
-- `src/components/board/`: Modular chessboard wrapper (`Board.tsx`) and pawn promotion chooser (`PromotionDialog.tsx`).
-- `src/components/play/`: Play screen (`PlayScreen.tsx`) managing moves against the engine and move history (`MoveList.tsx`).
-- `src/components/analysis/`: Analysis screen (`AnalysisScreen.tsx`), engine telemetry panel (`AnalysisPanel.tsx`), and centipawn win-probability eval bar (`EvalBar.tsx`).
-- `src/components/games/`: Saved games archive and PGN import/export interface (`GamesScreen.tsx`).
-- `src/components/settings/`: Engine search parameters and user preferences (`SettingsScreen.tsx`).
-- `src/components/ui/`: Reusable accessible UI primitives (`Button.tsx`, `Card.tsx`).
-- `src/config/`: Environment configuration (`env.ts`) handling typed API/WS endpoint resolution and protocol upgrades (`http` -> `ws`, `https` -> `wss`).
-- `src/api/`: Typed REST API client (`client.ts`), data models (`types.ts`), and WebSocket client with sequence tracking and reconnect handling (`websocket.ts`).
+| Path | Contents |
+|---|---|
+| `src/game/` | Pure logic: `clock.ts`, `rules.ts` (results, material, typed moves, PGN), `engine.ts` (levels, score conversion), `timeControls.ts`, and the `usePlayGame` controller hook |
+| `src/api/` | Typed REST client (`client.ts`), contracts (`types.ts`), WebSocket analysis client (`analysisSocket.ts`) |
+| `src/hooks/` | `usePersistentState` (validated `localStorage`), `useAnalysisSocket` |
+| `src/components/` | `board/`, `play/`, `analysis/` (lazy-loaded), `games/`, `settings/`, `ui/`, `ErrorBoundary.tsx` |
+| `src/config/env.ts` | API and WebSocket URL resolution |
+| `e2e/` | Playwright tests against the real backend and engine |
 
-## Configuration & Deployment (Vercel + Render)
+## Configuration
 
-The frontend is fully decoupled and can be deployed independently to [Vercel](https://vercel.com) while connecting to a FastAPI backend hosted on [Render](https://render.com) or a self-hosted server.
+| Variable | Meaning | Unset |
+|---|---|---|
+| `VITE_API_BASE_URL` | REST base URL, e.g. `https://api.example.com/api/v1` | `/api/v1` (Vite proxy or same-origin reverse proxy) |
+| `VITE_WS_BASE_URL` | Complete analysis socket URL, e.g. `wss://api.example.com/api/v1/ws/analysis` | Derived from the API base: http becomes ws, and `/ws/analysis` is appended |
 
-### Environment Variables
+`VITE_*` values are embedded in the public bundle, so never put secrets in them. The backend must list the frontend's origin in `ALLOWED_ORIGINS`.
 
-Configure the following variables in `.env.local` for local development overrides or in your Vercel Project Dashboard:
+The dev server proxies `/api` (including the WebSocket) to `http://127.0.0.1:8000`; `ROOKSAC_API_PROXY` overrides the target. In Docker, nginx proxies `/api/` and upgrades `/api/v1/ws/`.
 
-| Variable | Description | Default (Dev / Unset) |
-| :--- | :--- | :--- |
-| `VITE_API_BASE_URL` | Base URL for FastAPI REST endpoints (e.g. `https://rooksac-api.onrender.com/api/v1`) | `/api/v1` (routes via Vite proxy) |
-| `VITE_WS_BASE_URL` | Base URL for FastAPI WebSocket telemetry (e.g. `wss://rooksac-api.onrender.com/ws`) | Derived from `VITE_API_BASE_URL` or window location |
-
-> [!CAUTION]
-> Never put API keys, passwords, or secrets into `VITE_*` environment variables. All `VITE_*` variables are embedded directly into the public client-side JavaScript bundle.
-
-### Vercel Deployment
-
-A `vercel.json` configuration file is included in `app/frontend/`:
-- Configures client-side SPA routing (`/(.*) -> /index.html`).
-- Adds strict security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`).
-- Implements immutable caching for static assets in `/assets/*`.
-
-For traditional containerized environments, the Docker + Nginx reverse proxy configuration (`deploy/docker/nginx.conf`) remains fully supported by leaving `VITE_API_BASE_URL` unset, routing requests through the same-origin `/api` and `/ws` endpoints.
-
-## Development & Testing
+## Development and testing
 
 From `app/frontend/`:
 
 ```bash
-# Install dependencies
 npm install
-
-# Start development server (proxies /api to backend at http://127.0.0.1:8000)
-npm run dev
-
-# Run Vitest unit & component test suite
-npm test
-
-# Build production distribution
+npm run dev        # http://localhost:3000, with the backend on port 8000
+npm run lint
+npx tsc -b
+npm test           # Vitest: logic, components, WebSocket client, play flows
 npm run build
+npx playwright install --only-shell chromium   # once
+npm run e2e        # Playwright: starts the backend (port 8765) and Vite (port 3100)
 ```
+
+The E2E suite needs a built engine. `ENGINE_BINARY_PATH` selects it; otherwise the backend searches its usual build locations. On Windows with MinGW, put the MinGW `bin` directory first on `PATH`. The suite covers:
+- an engine game played on the real board, then resigned and saved
+- a two-player checkmate using board and keyboard input
+- promotion
+- live analysis finding a mate in one
+- an offline banner
+- the board fitting a phone screen
+
+## Demo
+
+1. Start the backend (`uv run python -m uvicorn app.backend.main:app --port 8000`) and run `npm run dev`.
+2. Open http://localhost:3000.
+3. Choose **RookSac engine**, a level and a time control, then **Start game**.
+4. After a game, **Save game**, then open it from **Games → Analyse**.
+
+## Not supported
+
+Online play, accounts, ratings, premoves, draw offers to the engine, and server-side game storage.

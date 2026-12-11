@@ -1,10 +1,10 @@
 # Contributing to RookSac
 
-Thank you for contributing. RookSac has a repository and documentation foundation, but no engine implementation; proposed implementation work should align with the [roadmap](docs/product/roadmap.md) and requirements register.
+Thank you for contributing. Check [project status](docs/PROJECT_STATUS.md) for what exists and the [roadmap](docs/ROADMAP.md) for planned work.
 
 ## Before changing code
 
-Read the [architecture](docs/architecture/architecture.md), applicable engine guide, [code rules](docs/engineering/code-rules.md), [naming and layout](docs/engineering/naming-and-layout.md), and [agent instructions](AGENTS.md). Check existing code and open decisions rather than assuming design documents describe an implementation.
+Read the [architecture](docs/ARCHITECTURE.md), [development guide](docs/DEVELOPMENT.md), applicable engine guide, [code rules](docs/engineering/code-rules.md), [naming and layout](docs/engineering/naming-and-layout.md), and [agent instructions](AGENTS.md). Check existing code and open decisions rather than assuming design documents describe an implementation.
 
 ## Branches and commits
 

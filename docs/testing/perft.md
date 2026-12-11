@@ -1,45 +1,25 @@
 # Perft
 
-Perft (“performance test”) recursively counts the number of legal move-tree nodes to a chosen depth. It does not measure engine strength; matching trusted counts strongly validates move generation and position-state handling.
+Perft ("performance test") counts the leaf nodes of the legal move tree to a fixed depth. It says nothing about playing strength. Matching trusted counts is strong evidence that move generation and make/unmake are correct. `perft::divide` prints the count for each root move, which narrows a mismatch down to one move.
 
-## Why it matters
+## What `rooksac.perft` checks
 
-A single wrong legal move can poison every search result. Perft exercises ordinary moves and, with suitable positions, castling, en passant, promotions, checks, and pins. A future `divide` mode should report each root move and its subtree count, making a mismatch easier to localize.
+1. **Shallow per-depth counts** for the six Chess Programming Wiki positions (depths 1–4).
+2. **A 23-position reference suite** at deeper depths. Every expected count was confirmed with an independent move generator (python-chess) before it was recorded.
 
-## Implemented Perft engine and verified counts
+   | Position | Depth | Nodes | Exercises |
+   | --- | --- | --- | --- |
+   | Start position | 5 | 4,865,609 | ordinary play |
+   | Kiwipete | 4 | 4,085,603 | castling, pins, en passant, promotions |
+   | CPW 3 / 4 / 4 mirrored / 5 / 6 | 5 / 4 / 4 / 4 / 4 | 674,624 / 422,333 / 422,333 / 2,103,487 / 3,894,594 | standard suite, colour symmetry |
+   | `r3k2r/8/8/8/8/8/8/R3K2R w KQkq -` | 4 | 314,346 | castling both sides |
+   | `n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - -` | 4 | 182,838 | promotions with captures |
+   | 6 en passant / castling-check cases | 6 | various | en passant, pinned and discovered-check en passant, castling that gives check |
+   | 2 castling-rights cases | 4 | 1,274,206 / 1,720,476 | rights lost by capture, castling through attacks |
+   | 7 promotion / stalemate / check cases | 4–7 | various | promotion out of / into check, underpromotion, self-stalemate, double check |
 
-RookSac includes an authoritative Perft and Divide implementation in `rooksac::perft` with the following certified reference counts (verified against the [Chess Programming Wiki](https://www.chessprogramming.org/Perft_Results)):
+   The full list is `testReferenceSuite` in `engine/tests/perft-test.cpp`.
+3. **Tree invariants.** The full legal tree from every suite position is walked to depth 3. After each `makeMove`, the test checks the position invariants, compares the incremental Zobrist hash with a full recomputation, confirms the mover's king is not in check, and checks that `toFen()` re-parses as a valid FEN with the same hash. After each `unmakeMove`, it checks that the FEN and the hash are restored exactly.
+4. **Rule regressions:** castling in check and through check, absolute pins, en-passant discovered check, checkmate, stalemate, and the fifty-move rule.
 
-### Initial Position (`rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1`)
-
-- Depth 1: 20
-- Depth 2: 400
-- Depth 3: 8,902
-- Depth 4: 197,281
-
-### Position 2: Kiwipete (`r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1`)
-
-- Depth 1: 48
-- Depth 2: 2,039
-- Depth 3: 97,862
-
-### Position 3 (`8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1`)
-
-- Depth 1: 14
-- Depth 2: 191
-- Depth 3: 2,812
-- Depth 4: 43,238
-
-### Position 4 (`r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1`)
-
-- Depth 1: 6
-- Depth 2: 264
-- Depth 3: 9,467
-
-### Position 5 (`rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8`)
-
-- Depth 1: 44
-- Depth 2: 1,486
-- Depth 3: 62,379
-
-The Divide output (`perft::divide`) outputs the node count for each individual root move, allowing rapid localization of any discrepancy during debugging.
+The whole test takes about 2 s in a Release build.

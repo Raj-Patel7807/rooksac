@@ -8,10 +8,22 @@ This product includes software developed by Raj Patel.
 Third-party components
 ----------------------
 
-RookSac currently bundles no third-party source code, assets, datasets, or
-model weights. If a component is added in a future release, its name, version,
-source URL, license, and any required attribution or notice text will be listed
-below this line.
+The repository contains no third-party source code, assets or model weights.
+Committed third-party data (PeSTO piece-square values, test positions, and a
+62 KB Lichess CC0 test fixture) is listed in docs/PROVENANCE.md.
+
+Built artifacts include open-source dependencies installed from their
+registries (not copied into this repository):
+
+- Frontend bundle: React and React DOM (MIT), chess.js (BSD-2-Clause),
+  react-chessboard (MIT), lucide-react (ISC). Exact versions are pinned in
+  app/frontend/package-lock.json.
+- Backend image: FastAPI, Starlette, Pydantic, Uvicorn (MIT/BSD), python-chess
+  (GPL-3.0-or-later). Exact versions are pinned in uv.lock.
+
+Note: python-chess is GPL-3.0-or-later. It is used only by the backend service
+and research tools, which import it at runtime; the C++ engine does not use it.
+Anyone redistributing the backend image must comply with its license.
 
 Algorithms and ideas referenced from public computer-chess literature (Chess
 Programming Wiki, public engine documentation) are used as learning references

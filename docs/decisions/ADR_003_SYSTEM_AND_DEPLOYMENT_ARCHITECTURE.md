@@ -33,7 +33,7 @@ RookSac delivers its engine capabilities through multiple interfaces: standalone
 
 - Multi-stage Docker packaging (`Dockerfile.backend` and `Dockerfile.frontend`) eliminating compilers, dev tools, and package managers from runtime images.
 - Non-root execution: Backend executes under unprivileged system user `rooksac`; frontend under unprivileged user `nginx`.
-- Network tier isolation: PostgreSQL 16 and Redis 7 communicate exclusively across an internal Docker bridge network (`internal-net`) without exposing host ports.
+- Network isolation: frontend and backend containers share an internal Docker bridge network (`internal-net`). The backend has no database or cache.
 - Web security: Nginx reverse proxy enforces HSTS, CSP, and framing defenses. FastAPI backend applies sliding-window IP rate limiting (120 req/min) and strict CORS origin validation.
 - Zero secrets in client bundles: Relative API paths (`/api/v1`) prevent leaking private internal hostnames or credentials.
 

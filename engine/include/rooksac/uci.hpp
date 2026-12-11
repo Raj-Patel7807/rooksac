@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 #include "rooksac/move.hpp"
 #include "rooksac/neural_evaluator.hpp"
@@ -71,6 +72,7 @@ private:
     std::ostream& err_;
 
     Position position_{Position::startPosition()};
+    std::vector<std::uint64_t> gameHistory_{};  // keys of positions before position_, oldest first
     tt::TranspositionTable ttable_{tt::TranspositionTable::kDefaultSizeBytes};
 
     search::SearchStopToken stopToken_{};

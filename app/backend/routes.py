@@ -1,7 +1,7 @@
 import uuid
-from typing import Dict, Optional
-import chess
-from fastapi import APIRouter, Header, HTTPException, Request, status
+from typing import Any, Dict, Optional, Tuple
+
+from fastapi import APIRouter, Header, HTTPException, Response, status
 
 from app.backend.config import settings
 from app.backend.engine_manager import BoundedEnginePool
@@ -11,6 +11,7 @@ from app.backend.schemas import (
     HealthResponse,
     PgnImportRequest,
     PgnImportResponse,
+    normalize_fen,
 )
 from tools.pgn_extract import parse_game
 
@@ -27,14 +28,14 @@ pool = BoundedEnginePool(
 )
 
 
-@router.get("/health", response_model=HealthResponse)
-async def health_check():
-    """
-    Readiness endpoint: probes active engine worker to confirm real process responsiveness
-    and reports model status and classical fallback.
-    """
-    engine_ready, model_ready, fallback_active, model_details = await pool.ping_readiness()
+@router.get("/live")
+async def liveness():
+    """Liveness: the API process is serving requests. Never touches the engine."""
+    return {"status": "alive"}
 
+
+async def _health() -> HealthResponse:
+    engine_ready, model_ready, fallback_active, model_details = await pool.ping_readiness()
     return HealthResponse(
         status="healthy" if engine_ready else "degraded",
         version=settings.VERSION,
@@ -49,65 +50,69 @@ async def health_check():
     )
 
 
-@router.post("/analysis", response_model=AnalysisResponse)
-async def request_analysis(
-    req: AnalysisRequest,
-    request: Request,
-    x_request_id: Optional[str] = Header(None),
-):
-    request_id = x_request_id or str(uuid.uuid4())
+@router.get("/health", response_model=HealthResponse)
+async def health_check():
+    """Status report: always 200; ``status`` is "degraded" when no engine worker can start."""
+    return await _health()
 
-    # 1. Rigorous FEN validation with python-chess (rejects malformed strings and shell escapes)
-    try:
-        chess.Board(req.fen)
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Malformed FEN string provided",
-        )
 
-    # 2. Bound depth and movetime limits
-    if req.depth < 1 or req.depth > settings.MAX_ANALYSIS_DEPTH:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Requested depth {req.depth} exceeds limits [1, {settings.MAX_ANALYSIS_DEPTH}]",
-        )
+@router.get("/ready", response_model=HealthResponse)
+async def readiness(response: Response):
+    """Readiness: 200 when an engine worker is ready, 503 otherwise."""
+    health = await _health()
+    if not health.engine_ready:
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    return health
 
-    # 3. Execute analysis through bounded pool
+
+# Analysis failure kinds mapped to (HTTP status, client-facing message). Internal error
+# details are logged by the pool and never returned to clients.
+ANALYSIS_ERRORS = {
+    "busy": (status.HTTP_429_TOO_MANY_REQUESTS, "Engine queue full. Please retry shortly."),
+    "timeout": (status.HTTP_504_GATEWAY_TIMEOUT, "Analysis request timed out."),
+    "engine_unavailable": (status.HTTP_503_SERVICE_UNAVAILABLE, "Engine analysis service unavailable."),
+}
+
+
+async def run_analysis(fen: str, depth: int, movetime_ms: Optional[int]) -> Tuple[Optional[str], Dict[str, Any]]:
+    """Runs a validated analysis. Returns (error_kind, result); error_kind is None on success."""
     result = await pool.execute_analysis(
-        fen=req.fen,
-        depth=req.depth,
-        movetime_ms=req.movetime_ms,
-        timeout=settings.JOB_TIMEOUT_SECONDS,
+        fen=fen, depth=depth, movetime_ms=movetime_ms, timeout=settings.JOB_TIMEOUT_SECONDS
     )
-
     if result.get("queue_full"):
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Engine queue full. Please retry shortly.",
-        )
-
+        return "busy", result
     if result.get("timeout"):
-        raise HTTPException(
-            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail="Analysis request timed out.",
-        )
-
+        return "timeout", result
     if "error" in result:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Engine analysis service unavailable.",
-        )
+        return "engine_unavailable", result
+    return None, result
+
+
+@router.post("/analysis", response_model=AnalysisResponse)
+async def request_analysis(req: AnalysisRequest, x_request_id: Optional[str] = Header(None)):
+    request_id = x_request_id or str(uuid.uuid4())
+    try:
+        fen = normalize_fen(req.fen)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    error_kind, result = await run_analysis(fen, req.depth, req.movetime_ms)
+    if error_kind is not None:
+        code, message = ANALYSIS_ERRORS[error_kind]
+        raise HTTPException(status_code=code, detail=message)
 
     return AnalysisResponse(
         job_id=request_id,
         status="completed",
-        fen=req.fen,
+        fen=fen,
         best_move=result.get("best_move"),
         depth=result.get("depth"),
         nodes=result.get("nodes"),
         nps=result.get("nps"),
         score_cp=result.get("score_cp"),
+        score_mate=result.get("score_mate"),
+        time_ms=result.get("time_ms"),
+        pv=result.get("pv") or [],
     )
 
 

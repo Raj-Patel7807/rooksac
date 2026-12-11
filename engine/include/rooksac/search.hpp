@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <vector>
 
 #include "rooksac/evaluation.hpp"
 #include "rooksac/material.hpp"
@@ -80,6 +81,9 @@ struct SearchLimits {
     std::optional<std::uint32_t> incrementMs{};       ///< Clock increment per move in ms.
     std::optional<std::uint32_t> movesToGo{};         ///< Moves to next time control.
     std::optional<TimeAllocation> timeAllocation{};   ///< Pre-computed or derived time allocation.
+    /// Zobrist keys of the game positions before the root, oldest first (root excluded).
+    /// Lets the search score a return to an earlier game position as a draw.
+    std::vector<std::uint64_t> gameHistory{};
 
     constexpr SearchLimits() noexcept = default;
     constexpr explicit SearchLimits(std::uint32_t d) noexcept : depth(d) {}
@@ -88,6 +92,7 @@ struct SearchLimits {
 /// \brief Result of an iterative deepening search.
 struct SearchResult {
     std::optional<Move> bestMove;
+    std::vector<Move> pv;                             ///< Principal variation, starting with bestMove.
     std::int32_t score = 0;                           ///< Relative to side to move at the root node.
     std::uint32_t completedDepth = 0;                 ///< Last fully completed depth iteration.
     SearchStats stats;
@@ -98,11 +103,11 @@ struct SearchResult {
 using LeafEvaluator = std::function<std::int32_t(const Position&)>;
 
 /// \brief Per-depth callback invoked after each completed iterative deepening iteration.
-/// Called with the depth, score, nodes, and best move of the completed iteration.
+/// Called with the depth, score, nodes, and principal variation of the completed iteration.
 /// Can be used to emit UCI 'info depth' lines during search.
 /// The callback must be fast and must not call back into the engine.
 using DepthCallback = std::function<void(std::uint32_t depth, std::int32_t score,
-                                         std::uint64_t nodes, std::optional<Move> bestMove)>;
+                                         std::uint64_t nodes, const std::vector<Move>& pv)>;
 
 /// \brief Recursive quiescence search resolving tactical capture and promotion chains.
 [[nodiscard]] std::int32_t quiescence(

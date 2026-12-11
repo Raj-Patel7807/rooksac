@@ -2,7 +2,7 @@
 research/nn/features.py
 
 Canonical position and move encoding schema for RookSac.
-Version: 2.0.0 (Vocabulary: 4168 actions)
+Version: 2.0.0 (Vocabulary: 4240 actions, matching kActionVocabSize in neural_evaluator.hpp)
 
 Input Tensor Schema (18, 8, 8) float32:
 ---------------------------------------
@@ -31,7 +31,7 @@ Rows (dim 1) index Rank 1..8 (rank index 0 to 7).
 Cols (dim 2) index File a..h (file index 0 to 7).
 Square index = rank * 8 + file (a1 = 0, h1 = 7, a8 = 56, h8 = 63).
 
-Action Vocabulary (4168 actions):
+Action Vocabulary (4240 actions):
 ---------------------------------
 Indices 0..4095: Standard moves (source 0..63 * 64 + target 0..63).
                 When a move is a promotion to Queen (default promotion), it maps to this
@@ -93,7 +93,7 @@ def index_to_square(idx: int) -> str:
 
 
 def encode_move(from_sq: str, to_sq: str, promotion: Optional[str] = None) -> int:
-    """Encodes move (source, target, optional promotion) into [0, 4167].
+    """Encodes move (source, target, optional promotion) into [0, 4239].
 
     - Normal moves and Queen promotions: from_idx * 64 + to_idx in [0, 4095].
     - Underpromotions ('n', 'b', 'r'): mapped to unique slots in [4096, 4167].
@@ -140,7 +140,7 @@ def encode_move(from_sq: str, to_sq: str, promotion: Optional[str] = None) -> in
 
 
 def decode_move(move_idx: int) -> Tuple[str, str, Optional[str]]:
-    """Decodes integer index in [0, 4167] back into (from_sq, to_sq, promo).
+    """Decodes integer index in [0, 4239] back into (from_sq, to_sq, promo).
 
     Raises ValueError on invalid action index.
     """

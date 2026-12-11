@@ -28,7 +28,7 @@ RookSac is a computational chess system comprising:
     - Stalemate: King not in check and zero legal moves (`kDrawScore = 0`).
     - Fifty-Move Rule: `halfmoveClock >= 100` (`kDrawScore`). Checkmate strictly takes precedence.
     - Insufficient Material: Dead positions ($K$ vs $K$, $K+B$ vs $K$, $K+N$ vs $K$, same-color $K+B$ vs $K+B$) detected via `eval::hasInsufficientMaterial()`.
-    - Search-Path Repetition: Ancestor path cycle detection (`historyPath`) within active alpha-beta branches.
+    - Repetition: a node whose position already occurred with the same side to move, since the last irreversible move, scores as a draw. The search sees both its own path and the game history passed in `SearchLimits::gameHistory` (filled by UCI `position ... moves`). Positions on either side of a null move are never compared. `evaluateGameState` does not adjudicate threefold repetition; the GUI or match runner does that.
 
 ### 2.3 Search Architecture (`rooksac::search`)
 
@@ -60,10 +60,8 @@ RookSac is a computational chess system comprising:
     - Interpolates between midgame (MG) and endgame (EG) phases using non-pawn piece material count.
     - Material weights + Piece-Square Tables (PSTs).
     - Positional terms: pawn structure (isolated, doubled, passed), mobility, king safety (shield, open files), bishop pair, rook on open/semi-open files.
-- **Native Neural Evaluator Placeholder (`rooksac::NeuralEvaluator`)**:
-    - _Current Status_: Fallback wrapper. Does NOT load weights or execute matrix multiplications; maps classical score through sigmoid to centipawns. Zero policy logits.
-- **NNUE Accumulator Research (`rooksac::nnue::NnueEvaluator`)**:
-    - Implements 832-feature piece-square input accumulator, Clipped ReLU activation, and incremental update hooks. Uses synthetic deterministic weights; experimental only.
+- **Native Neural Evaluator (`rooksac::NeuralEvaluator`)**:
+    - Loads a `.rks` model (SHA-256 checked), runs the residual CNN forward pass in C++, and falls back to the classical evaluation when no valid model is loaded. See [ADR 009](decisions/ADR_009_NEURAL_INFERENCE.md).
 
 ---
 
@@ -88,14 +86,11 @@ UCI protocol adherence rules:
 
 ## 4. Backend Architecture (`app/backend/`)
 
-- **Framework**: FastAPI (Python 3.10+ / 3.14 compatible).
-- **Process Orchestration (`app/backend/engine/wrapper.py`)**: Spawns engine subprocess (`rooksac.exe` or `rooksac`), communicates via asynchronous pipes using UCI protocol.
-- **Endpoints**:
-    - `GET /health`: Health and engine readiness check.
-    - `POST /api/game/new`: Starts a new game session.
-    - `POST /api/game/move`: Validates user move, queries engine via UCI, returns bot move and updated FEN.
-    - `POST /api/analysis`: Runs deep analysis on a position FEN.
-    - `WS /ws/play`: Real-time WebSocket game loop.
+- **Framework**: FastAPI, run by a single uvicorn process.
+- **Process orchestration (`engine_manager.py`)**: `BoundedEnginePool` keeps a fixed number of persistent engine processes and a bounded wait queue. Each job uses one worker exclusively, has a deadline, and kills its process if cancelled.
+- **Endpoints** (under `/api/v1`): `GET /live`, `GET /ready`, `GET /health`, `POST /analysis`, `POST /pgn/import`, `WS /ws/analysis`.
+
+Details: [backend/README.md](backend/README.md).
 
 ---
 
@@ -111,7 +106,6 @@ UCI protocol adherence rules:
 
 ## 6. Research Pipeline (`research/`)
 
-- **Data Representation (`research/nn/features.py`)**: Encodes `chess.Board` into 18x8x8 planar float tensor (6 piece types $\times$ 2 colors + castling + ep + repetitions).
-- **Neural Architecture (`research/nn/model.py`)**: `PolicyValueNetwork` with convolutional backbone, residual blocks, policy head (action space 4672 or 1968), and value head ($v \in [-1, 1]$).
-- **Training Pipeline (`research/nn/train.py`)**: PGN parser, self-play / Lichess dataset loader, MSE value loss + cross-entropy policy loss.
-- **Bridge to C++**: Checkpoint saved as `.pt` (PyTorch format). Currently disconnected from native C++ runtime (see Provenance and Compliance).
+- **Data Representation (`research/nn/features.py`)**: Encodes a FEN into an 18x8x8 planar float tensor (12 piece planes, side to move, 4 castling planes, en-passant file), identical to the C++ `encodePosition`; moves map to a 4,240-action vocabulary.
+- **Neural Architecture (`research/nn/model.py`)**: `PolicyValueNet`, a residual CNN with a 4,240-logit policy head and a tanh value head ($v \in [-1, 1]$, White's perspective).
+- **Pipeline (`research/pipeline.py`)**: one command from Lichess `.pgn.zst` archives through streaming extraction (`tools/pgn_extract.py`), training (`research/nn/train.py`), held-out evaluation (`research/nn/evaluate.py`), `.rks` export (`tools/export_model.py`) and a native parity check (`rooksac_nn_probe`). See [ML pipeline](ml/README.md).

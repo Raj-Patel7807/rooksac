@@ -42,12 +42,13 @@ docker run -d --name rooksac-backend \
   -e ALLOWED_ORIGINS="https://rooksac.vercel.app,http://localhost:3000" \
   rooksac-backend:latest
 
-# Run in neural evaluation mode
+# Run in neural evaluation mode (no model ships in the image; mount one read-only)
 docker run -d --name rooksac-backend-neural \
   -p 8000:8000 \
+  -v "$PWD/models:/opt/rooksac/models:ro" \
   -e PORT=8000 \
   -e ENGINE_EVAL_MODE=Neural \
-  -e ENGINE_MODEL_PATH=/opt/rooksac/models/model_test.rks \
+  -e ENGINE_MODEL_PATH=/opt/rooksac/models/rooksac_policy_value.rks \
   -e ALLOWED_ORIGINS="https://rooksac.vercel.app" \
   rooksac-backend:latest
 ```
@@ -87,25 +88,13 @@ python tools/download_model.py \
 
 ## 5. Health & Readiness Verification
 
-Probing the readiness endpoint:
 ```bash
-curl -f http://localhost:8000/api/v1/health
+curl -f http://localhost:8000/api/v1/live    # API process is up (never touches the engine)
+curl -f http://localhost:8000/api/v1/ready   # 200 only when an engine worker is ready, else 503
+curl http://localhost:8000/api/v1/health     # always 200; full status report
 ```
 
-Expected response in Neural mode:
-```json
-{
-  "status": "healthy",
-  "version": "1.0.0",
-  "engine_ready": true,
-  "model_ready": true,
-  "eval_mode": "Neural",
-  "fallback_active": false,
-  "model_details": "RookSac-NativeCNN 2.0.0 (2 blocks, 32 channels, 4240 actions)",
-  "active_workers": 0,
-  "queue_size": 0,
-  "max_workers": 4
-}
-```
+`/health` reports `status` (`healthy` or `degraded`), `engine_ready`, `model_ready`, `eval_mode`, `fallback_active`, `model_details`, and the worker and queue counts. `Neural` mode without a loadable model is `degraded` and not ready. `Hybrid` without a model is ready, with `fallback_active: true`.
 
-The container healthcheck automatically marks the container healthy only when `status` is `healthy` and `engine_ready` is `true`.
+The container `HEALTHCHECK` probes `/ready`.
+

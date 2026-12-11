@@ -2,139 +2,105 @@
 
 > Every sacrifice has a purpose.
 
-RookSac is a modern C++20 autonomous chess engine and computational chess platform. It implements a complete, self-contained tournament engine pipeline: bitboard position representation, perft-certified legal move generation, classical tapered evaluation with PeSTO/CPW piece-square tables, Static Exchange Evaluation (SEE), fail-soft Negamax with Alpha-Beta and modern pruning heuristics, memory-bounded Transposition Tables, UCI protocol compliance, all FIDE standard time controls, and an optional native forward-pass neural evaluation engine.
+RookSac is a personal learning project: a C++20 chess engine, an offline PyTorch pipeline for training a policy/value network on real games, native C++ inference for that network, and a small web app for playing against the engine.
 
----
+What works today, and what does not, is tracked in [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md). Planned work is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
-## Verified Features
+## Features (implemented and tested)
 
-- **Bitboard Engine**: Strongly typed squares, bitboards, and compact 16-bit move encoding with transactional make/unmake and Zobrist hash invariants.
-- **Move Generation**: Perft-certified legal move generation covering castling, en passant, promotions, and check evasions (Positions 1–6 and Kiwipete verified).
-- **Search Architecture**: Fail-soft Negamax with Alpha-Beta pruning, Principal Variation Search (PVS), Static Exchange Evaluation (SEE), Delta Pruning, Late Move Reductions (LMR), Null-Move Pruning (NMP), Aspiration Windows, Killer heuristic (2 slots/ply), History heuristic table, and Quiescence search.
-- **Search Efficiency**: 75.6% search node reduction compared to the unpruned baseline (87.8% reduction on the Kiwipete tactical position).
-- **Transposition Table**: 64-bit incremental Zobrist hashing with memory-bounded, generation-aged replacement scheme (configurable size, default 64 MB).
-- **All Standard Time Controls**: Specialized time allocation supporting Blitz (`3+2`, `5+0`), Rapid (`10+0`, `10+5`, `15+10`), Classical (`30+0`), fixed move time, search depth limits, and 50 ms emergency low-clock reserve protection.
-- **Match Harness & SPRT**: Built-in multi-game paired-opening match harness (`rooksac_match_harness`) with PGN serialization and Sequential Probability Ratio Test evaluation (`tools/sprt_match.py`).
-- **Real Neural Inference**: Pure C++ forward-pass convolutional residual network runner (`.rks` binary container) with strict format verification, feature parity, legal-move policy ordering, and graceful classical fallback.
-- **Web Platform**: Scalable FastAPI backend with persistent worker pooling and a clean, responsive React 19 frontend chessboard featuring live clocks, sound synthesis, move history, and game-over modals.
+- **Rules:** bitboards, FEN, make/unmake, legal move generation (castling, en passant, promotions), perft-checked against Chess Programming Wiki positions.
+- **Search:** negamax alpha-beta with iterative deepening, quiescence, transposition table, PVS, aspiration windows, null-move pruning, late move reductions, check extension, killer/history ordering, SEE.
+- **Evaluation:** tapered classical evaluation (PeSTO piece-square tables, pawn structure, passed pawns, king safety, mobility, mop-up in won endgames). Optional neural or hybrid evaluation from a `.rks` model.
+- **Protocol:** UCI with time controls, `score cp`/`score mate`, full PV, and the options `Hash`, `EvalMode`, `ModelPath`, `UsePolicy`, `NeuralWeight`.
+- **Training:** one command from Lichess `.pgn.zst` dumps to a verified `.rks` model (streaming extraction, filters, game-level splits, resumable stages, export, and a C++/PyTorch parity check).
+- **Web app:**
+  - FastAPI backend with a bounded engine pool, validation, deadlines and cancellation.
+  - React frontend: games against the engine or two players, clocks, PGN, and live WebSocket analysis.
 
----
+## Release status (v1.0.0-rc.1)
+
+This release is **classical-only**. The engine plays with its hand-written evaluation, which needs no model file.
+
+Neural and hybrid modes work, and match PyTorch to within 1e-6 on the value, but they are not recommended:
+- The only real model was trained for one epoch on about 0.65M positions.
+- Native inference runs about 1000 times fewer nodes per second than classical search.
+- In a 20-game match, hybrid scored 37.5% against classical.
+
+No Elo rating has been measured. Details: [release notes](docs/releases/v1.0.0-rc.1.md) and [PROJECT_STATUS](docs/PROJECT_STATUS.md).
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-  GUI[Chess GUI / Web Platform] -->|UCI Protocol| UCI[UCI Engine Session]
-  UCI --> Position[Position State & Bitboards]
-  Position --> Moves[Legal Move Generator]
-  Moves --> Search[Iterative Deepening Search & SEE]
-  Search <--> TT[Transposition Table]
-  Search --> Eval[Classical / Neural Evaluator]
-  Search --> TM[Time Manager & Clock Allocation]
-  Search --> Output[Best Move & Evaluation Stream]
+  UI[React frontend] -->|REST / WebSocket| API[FastAPI backend]
+  API -->|UCI over stdio| Engine[rooksac engine]
+  GUI[Any UCI GUI] -->|UCI| Engine
+  Engine --> Search[Search + TT]
+  Search --> Eval[Classical / neural eval]
+  Train[research/ PyTorch training] -. exports .rks .-> Eval
 ```
 
----
+Python is never in the engine's search loop; the model is trained offline and loaded natively.
 
-## Build and Testing
-
-### Prerequisites
-
-- **C++ Compiler**: GCC 14+, Clang 16+, or MSVC 2022 (C++20 required)
-- **Build Tools**: CMake 3.23+ and Ninja
-- **Python**: 3.12+ (managed via [uv](https://docs.astral.sh/uv/))
-- **Node.js**: 22+ (for frontend)
-
-### Python Setup (uv)
-
-[uv](https://docs.astral.sh/uv/) is the Python package manager for this project. It replaces pip entirely.
+## Quick start
 
 ```bash
-# Install uv (one-time, any platform)
-pip install uv
-# or: curl -LsSf https://astral.sh/uv/install.sh | sh
-
-# Install all Python dependencies (backend + tools) from the lockfile
-uv sync --frozen
-
-# Run backend in dev mode
-uv run uvicorn app.backend.main:app --reload
-
-# Run backend tests
-uv run python -m unittest discover -s app/backend/tests
-```
-
-### Building the Native Engine
-
-```bash
-# Configure Release build
+# Engine (on Windows with MinGW, put its bin directory first on PATH)
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-
-# Compile engine and test executables
 cmake --build build --parallel
-
-# Run comprehensive engine test suite (15/15 tests)
 ctest --test-dir build --output-on-failure
+
+# Backend (port 8000)
+uv sync --frozen
+uv run uvicorn app.backend.main:app --port 8000
+
+# Frontend (http://localhost:3000, proxies /api to the backend)
+cd app/frontend && npm ci && npm run dev
 ```
 
-### Running the UCI Engine Directly
+### Using the engine from a chess GUI
 
-```bash
-# Launch interactive UCI session
-./build/rooksac
-
-# Example UCI commands:
-uci
-isready
-position startpos
-go wtime 180000 btime 180000 winc 2000 binc 2000
-```
-
-### Running Matches & Benchmarks
-
-```bash
-# Run 8-position benchmark suite:
-./build/rooksac_bench --depth 4 --json docs/benchmarks/release_bench_depth4.json
-
-# Run 20-game paired match with fixed opening suite:
-./build/rooksac_match_harness --white negamax --black greedy --depth 2 --games 20 --openings tools/openings.epd --pgn match.pgn
-
-# Calculate SPRT stopping conditions and 95% Elo CI:
-python tools/sprt_match.py --pgn match.pgn --elo0 0 --elo1 5
-```
-
----
-
-## Repository Structure
+`build/rooksac` is a UCI engine: add it to any UCI GUI (Cute Chess, Arena, Banksia), or drive it by hand:
 
 ```text
-rooksac/
-├── docs/                      # Authoritative technical documentation and ADRs
-│   ├── ARCHITECTURE.md        # Engine architecture specification
-│   ├── BASELINE.md            # Performance and accuracy baselines
-│   ├── COMPLIANCE.md          # UCI protocol compliance matrix
-│   ├── ENGINE_STRENGTH.md     # Empirical strength and match reports
-│   ├── PROVENANCE.md          # Complete provenance and licensing ledger
-│   └── decisions/             # Architecture Decision Records (ADRs)
-├── engine/                    # Native C++20 engine implementation
-│   ├── apps/                  # UCI engine and benchmark executables
-│   ├── include/rooksac/       # Public engine headers
-│   ├── src/                   # C++ engine sources
-│   └── tests/                 # Unit, integration, and regression tests
-├── research/                  # ML training and evaluation pipeline
-│   ├── checkpoints/           # Model metadata and test artifacts
-│   ├── data/                  # Dataset manifests and quality reports
-│   ├── nn/                    # PyTorch models, features, and training scripts
-│   └── tests/                 # Pipeline verification tests
-├── tools/                     # Python utilities (SPRT, model export, PGN extract)
-└── app/                       # Full-stack web application
-    ├── backend/               # FastAPI UCI engine manager
-    └── frontend/              # React 19 responsive chess interface
+uci
+setoption name Hash value 64
+position startpos moves e2e4
+go movetime 1000
 ```
 
----
+### Training a model
+
+```bash
+uv sync --extra research
+uv run python -m research.pipeline run --smoke-test --output research/runs/smoke   # about 2 minutes, on the test fixture
+uv run python -m research.pipeline run --config research/configs/lichess.toml --input <lichess_db_standard_rated_YYYY-MM.pgn.zst> --output research/runs/my-run
+```
+
+The pipeline writes `model/rooksac_policy_value.rks`. To use the model, see [docs/ml/README.md, section 5](docs/ml/README.md#5-using-a-model-in-the-engine).
+
+Full build, test and troubleshooting instructions: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Release steps: [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md).
+
+## Limitations
+
+- No measured Elo; engine levels in the UI are search depths, not ratings.
+- Neural evaluation is too slow to help at normal time controls.
+- No pondering, multi-threaded search, opening book or endgame tablebases.
+- The web app has no accounts or online play. Saved games stay in the browser.
+- The rate limit is held in process memory, so it applies per backend process.
+- The backend depends on python-chess, which is GPL-3.0-or-later (see [NOTICE](NOTICE)).
+
+## Repository layout
+
+```text
+engine/      C++20 engine: include/rooksac, src, apps (rooksac, rooksac_bench), tests
+research/    PyTorch model, features, dataset, training, tests
+tools/       PGN extraction, model export/download, match and SPRT scripts
+app/         backend (FastAPI) and frontend (React + Vite)
+deploy/      Dockerfiles, Compose, environment variable reference
+docs/        status, roadmap, architecture, engine/ML/web docs, decision records
+```
 
 ## License
 
-RookSac is open source software released under the [MIT License](LICENSE).
-Third-party constants (PeSTO PSTs) and standard test suites are documented in [PROVENANCE.md](docs/PROVENANCE.md).
+MIT, see [LICENSE](LICENSE). Third-party data (PeSTO tables, test suites) is listed in [docs/PROVENANCE.md](docs/PROVENANCE.md).

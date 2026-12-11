@@ -1,96 +1,68 @@
 import React from "react";
-import { User, Cpu } from "lucide-react";
+import { Cpu, User } from "lucide-react";
+import type { PieceSymbol } from "chess.js";
+import { formatClock } from "../../game/clock";
+
+const SYMBOLS: Record<"w" | "b", Record<Exclude<PieceSymbol, "k">, string>> = {
+    w: { q: "♕", r: "♖", b: "♗", n: "♘", p: "♙" },
+    b: { q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" },
+};
 
 export interface PlayerHeaderProps {
     name: string;
     isEngine?: boolean;
-    avatarIcon?: "human" | "engine";
-    rating?: number | string;
-    timeMs: number;
+    /** Remaining time, or null in untimed games. */
+    timeMs: number | null;
     isActive: boolean;
-    capturedPieces?: string[];
-    advantage?: number; // material diff
-}
-
-function formatClock(timeMs: number): string {
-    if (timeMs < 0) timeMs = 0;
-    const totalSeconds = Math.floor(timeMs / 1000);
-    const minutes = Math.floor(totalSeconds / 60);
-    const seconds = totalSeconds % 60;
-    const tenths = Math.floor((timeMs % 1000) / 100);
-
-    if (minutes < 1 && totalSeconds < 20) {
-        // Show tenths under 20 seconds
-        return `${seconds}.${tenths}`;
-    }
-    return `${minutes}:${seconds.toString().padStart(2, "0")}`;
+    /** Opponent pieces this player has captured. */
+    captured?: PieceSymbol[];
+    capturedColor?: "w" | "b";
+    /** Material lead in pawns, shown when positive. */
+    advantage?: number;
 }
 
 export const PlayerHeader: React.FC<PlayerHeaderProps> = ({
     name,
     isEngine = false,
-    rating = 1500,
     timeMs,
     isActive,
-    capturedPieces = [],
+    captured = [],
+    capturedColor = "b",
     advantage = 0,
 }) => {
-    const isLowTime = timeMs < 10000 && timeMs > 0;
-
+    const low = timeMs !== null && timeMs < 10_000;
     return (
-        <div
-            className={`w-full flex items-center justify-between px-3 py-2 rounded-md transition-all ${
-                isActive
-                    ? "bg-zinc-800/80 border border-zinc-700"
-                    : "bg-transparent border border-transparent"
-            }`}
-        >
-            {/* Player info */}
-            <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex w-full items-center justify-between gap-3 py-1.5">
+            <div className="flex min-w-0 items-center gap-2.5">
+                <span
+                    aria-hidden="true"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-stone-800 text-stone-300"
+                >
+                    {isEngine ? <Cpu size={16} /> : <User size={16} />}
+                </span>
+                <div className="min-w-0">
+                    <div className="truncate text-sm font-semibold text-stone-100">{name}</div>
+                    <div className="h-4 text-sm leading-4 text-stone-400" aria-label={`Captured: ${captured.length} pieces`}>
+                        {captured.map((p) => SYMBOLS[capturedColor][p as Exclude<PieceSymbol, "k">]).join("")}
+                        {advantage > 0 && <span className="ml-1 text-xs text-stone-300">+{advantage}</span>}
+                    </div>
+                </div>
+            </div>
+            {timeMs !== null && (
                 <div
-                    className={`w-8 h-8 rounded flex items-center justify-center font-bold text-sm shrink-0 ${
-                        isEngine
-                            ? "bg-amber-600/30 text-amber-400 border border-amber-500/30"
-                            : "bg-emerald-600/30 text-emerald-400 border border-emerald-500/30"
+                    role="timer"
+                    aria-label={`${name} clock`}
+                    className={`min-w-[5.5rem] rounded-md px-3 py-1.5 text-right font-mono text-lg font-semibold tabular-nums ${
+                        isActive
+                            ? low
+                                ? "bg-red-700 text-white"
+                                : "bg-stone-100 text-stone-950"
+                            : "bg-stone-800 text-stone-400"
                     }`}
                 >
-                    {isEngine ? <Cpu size={18} /> : <User size={18} />}
+                    {formatClock(timeMs)}
                 </div>
-                <div className="truncate">
-                    <div className="flex items-center gap-1.5">
-                        <span className="font-semibold text-sm text-zinc-100 truncate">
-                            {name}
-                        </span>
-                        <span className="text-[11px] text-zinc-400 font-mono">
-                            ({rating})
-                        </span>
-                    </div>
-                    {capturedPieces.length > 0 && (
-                        <div className="flex items-center gap-0.5 text-xs text-zinc-400 leading-none">
-                            <span>{capturedPieces.join("")}</span>
-                            {advantage > 0 && (
-                                <span className="text-[10px] text-zinc-300 font-bold ml-1">
-                                    +{advantage}
-                                </span>
-                            )}
-                        </div>
-                    )}
-                </div>
-            </div>
-
-            {/* Clock */}
-            <div
-                className={`font-mono text-base font-bold px-3 py-1 rounded transition-colors tabular-nums ${
-                    isActive
-                        ? isLowTime
-                            ? "bg-red-950 text-red-400 border border-red-700 animate-pulse"
-                            : "bg-zinc-100 text-zinc-950 shadow-sm"
-                        : "bg-zinc-900 text-zinc-400 border border-zinc-800"
-                }`}
-                aria-label={`${name} Clock: ${formatClock(timeMs)}`}
-            >
-                {formatClock(timeMs)}
-            </div>
+            )}
         </div>
     );
 };

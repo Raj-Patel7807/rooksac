@@ -224,6 +224,48 @@ void testEvaluationBenchmarkAndThroughput() {
     require(nps > 50'000.0, "Evaluator throughput exceeds 50,000 evals/sec");
 }
 
+void testMopUpTerm() {
+    auto eg = [](const char* fen) {
+        auto pos = Position::fromFen(fen);
+        require(pos.hasValue(), "Mop-up FEN parses");
+        return eval::evaluateEndgame(*pos, eval::defaultParameters()).eg;
+    };
+    require(eg("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1") == 0,
+            "Mop-up is inactive with pawns on both sides");
+    require(eg("8/8/8/3k4/8/8/8/1R2K3 w - - 0 1") > 0, "Mop-up rewards the side with the rook");
+    require(eg("1r2k3/8/8/8/3K4/8/8/8 w - - 0 1") == -eg("8/8/8/3k4/8/8/8/1R2K3 w - - 0 1"),
+            "Mop-up is colour symmetric");
+    require(eg("k7/8/8/8/8/8/8/1R2K3 w - - 0 1") > eg("8/8/8/3k4/8/8/8/1R2K3 w - - 0 1"),
+            "Mop-up prefers the defending king in the corner");
+    require(eg("k7/8/2K5/8/8/8/8/1R6 w - - 0 1") > eg("k7/8/8/8/8/8/8/1R2K3 w - - 0 1"),
+            "Mop-up prefers the attacking king close by");
+    require(eg("8/8/8/3k4/8/8/8/1B2K3 w - - 0 1") == 0, "Mop-up is inactive for a lone minor piece");
+    require(eg("8/8/8/3k4/8/8/8/1R1bK3 w - - 0 1") == 0, "Mop-up is inactive for rook against minor");
+}
+
+void testPassedPawnEndgameTerms() {
+    auto eg = [](const char* fen) {
+        auto pos = Position::fromFen(fen);
+        require(pos.hasValue(), "Passed pawn FEN parses");
+        return eval::evaluateEndgame(*pos, eval::defaultParameters()).eg;
+    };
+    // Rule of the square: the black king on a4 cannot catch the h-pawn, on g4 it can.
+    require(eg("8/8/8/8/k7/8/7P/7K w - - 0 1") - eg("8/8/8/8/6k1/8/7P/7K w - - 0 1") >= 300,
+            "A pawn outside the defending king's square is scored as unstoppable");
+    // The same race depends on who moves: on b4 the king is just inside the square when it moves first.
+    require(eg("8/8/8/8/1k6/8/7P/7K w - - 0 1") > eg("8/8/8/8/1k6/8/7P/7K b - - 0 1"),
+            "The rule of the square counts the defender's tempo");
+    // Kings: the attacking king in front of an advanced passer beats the defending king there.
+    require(eg("8/8/3K4/3P4/8/8/8/6k1 w - - 0 1") > eg("8/8/3k4/3P4/8/8/8/6K1 w - - 0 1"),
+            "Own king near the passer and enemy king far is better");
+    // Rook behind the passed pawn versus rook in front of it, other pieces identical.
+    require(eg("8/k7/8/3P4/8/8/8/3RK3 w - - 0 1") > eg("3R4/k7/8/3P4/8/8/8/4K3 w - - 0 1"),
+            "A rook behind its passed pawn is rewarded");
+    // Colour symmetry of the whole endgame term.
+    require(eg("8/8/8/8/k7/8/7P/7K w - - 0 1") == -eg("7k/7p/8/K7/8/8/8/8 b - - 0 1"),
+            "Passed pawn endgame terms are colour symmetric");
+}
+
 }  // namespace
 
 int main() {
@@ -236,6 +278,8 @@ int main() {
     testMaterialBaselineRemainsAvailable();
     testInsufficientMaterialDetection();
     testEvaluationBreakdown();
+    testMopUpTerm();
+    testPassedPawnEndgameTerms();
     testEvaluationBenchmarkAndThroughput();
 
     std::cout << "All classical tapered evaluation tests passed successfully.\n";

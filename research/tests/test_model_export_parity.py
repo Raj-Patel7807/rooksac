@@ -1,13 +1,8 @@
 """
 research/tests/test_model_export_parity.py
 
-Validation tests verifying:
-1. Export of PyTorch PolicyValueNet model to RookSac binary .rks v2 format.
-2. Atomicity and checksum generation.
-3. Parity between PyTorch evaluation mode and C++ native NeuralEvaluator forward pass:
-   - Value output within < 1e-4 tolerance.
-   - Top policy logits within < 1e-4 tolerance.
-   - Rejection of corrupted files.
+Export tests: the .rks v2 header and checksum are written, and the PyTorch forward pass
+is finite. Native C++ parity is checked in test_native_parity.py.
 """
 
 import json

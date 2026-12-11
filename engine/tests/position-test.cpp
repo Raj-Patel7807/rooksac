@@ -92,6 +92,39 @@ void testFenCorpus() {
     }
 }
 
+void testSemanticFenValidation() {
+    struct Case {
+        const char* fen;
+        FenParseError expected;
+        const char* why;
+    };
+    const std::vector<Case> cases = {
+        {"8/8/8/8/8/8/8/8 w - - 0 1", FenParseError::InvalidKingCount, "no kings"},
+        {"4k3/8/8/8/8/8/8/8 w - - 0 1", FenParseError::InvalidKingCount, "missing white king"},
+        {"4k3/8/8/8/8/8/8/3KK3 w - - 0 1", FenParseError::InvalidKingCount, "two white kings"},
+        {"P3k3/8/8/8/8/8/8/4K3 w - - 0 1", FenParseError::PawnOnBackRank, "white pawn on rank 8"},
+        {"4k3/8/8/8/8/8/8/p3K3 w - - 0 1", FenParseError::PawnOnBackRank, "black pawn on rank 1"},
+        {"4k3/4R3/8/8/8/8/8/4K3 w - - 0 1", FenParseError::SideNotToMoveInCheck, "black king capturable"},
+        {"4k3/8/8/8/8/8/8/4K2R w Q - 0 1", FenParseError::InconsistentCastlingRights, "no a1 rook"},
+        {"4k3/8/8/8/8/8/8/3K3R w K - 0 1", FenParseError::InconsistentCastlingRights, "king off e1"},
+        {"r3k3/8/8/8/8/8/8/4K3 w k - 0 1", FenParseError::InconsistentCastlingRights, "no h8 rook"},
+        {"4k3/8/8/8/8/8/8/4K3 w - e6 0 1", FenParseError::InconsistentEnPassantSquare, "no pawn behind ep square"},
+        {"4k3/8/4p3/4p3/8/8/8/4K3 w - e6 0 1", FenParseError::InconsistentEnPassantSquare, "ep square occupied"},
+    };
+    for (const auto& c : cases) {
+        auto posOpt = Position::fromFen(c.fen);
+        if (posOpt.hasValue() || posOpt.error() != c.expected) {
+            std::cerr << "FEN case '" << c.why << "': " << c.fen << '\n';
+        }
+        require(!posOpt.hasValue(), "Semantically invalid FEN must be rejected");
+        require(posOpt.error() == c.expected, "Semantically invalid FEN reports the specific error");
+    }
+
+    // Side to move may be in check (that is normal); only the side not to move may not.
+    require(Position::fromFen("4k3/4R3/8/8/8/8/8/4K3 b - - 0 1").hasValue(), "Side to move in check is valid");
+    require(Position::fromFen("r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1").hasValue(), "Full castling rights valid");
+}
+
 void testMakeUnmakeQuietAndPawnMoves() {
     auto posOpt = Position::fromFen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
     require(posOpt.hasValue(), "Valid start position");
@@ -260,6 +293,7 @@ void testMoveSequenceUndo() {
 int main() {
     testStartPositionFen();
     testFenCorpus();
+    testSemanticFenValidation();
     testMakeUnmakeQuietAndPawnMoves();
     testMakeUnmakeCastling();
     testMakeUnmakeEnPassant();

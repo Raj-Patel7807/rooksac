@@ -47,9 +47,9 @@ enum class EvalMode {
 /// Mirrors the exact feature mapping defined in research/nn/features.py.
 [[nodiscard]] FeatureTensor encodePosition(const Position& position) noexcept;
 
-/// \brief Encodes a Move into the 0..4167 action vocabulary index (version 2.0.0).
+/// \brief Encodes a Move into the 0..4239 action vocabulary index (version 2.0.0).
 /// Standard moves and Queen promotions use from * 64 + to (0..4095).
-/// Underpromotions to Knight, Bishop, or Rook map to unique indices (4096..4167).
+/// Underpromotions to Knight, Bishop, or Rook map to unique indices (4096..4239).
 [[nodiscard]] constexpr std::uint32_t encodeMove(Move move) noexcept {
     const auto fromSq = move.from();
     const auto toSq = move.to();
@@ -81,7 +81,7 @@ enum class EvalMode {
     return fromIdx * 64U + toIdx;
 }
 
-/// \brief Decodes a 0..4167 action vocabulary index into a Move.
+/// \brief Decodes a 0..4239 action vocabulary index into a Move.
 /// If move is in 0..4095, promotion defaults to PieceType::None (or Queen if on promotion rank).
 [[nodiscard]] constexpr std::optional<Move> decodeMove(std::uint32_t moveIdx) noexcept {
     if (moveIdx < kStandardActions) {
@@ -200,6 +200,10 @@ public:
     [[nodiscard]] std::pair<float, std::vector<float>> forwardPass(const FeatureTensor& input) const;
 
 private:
+    /// Shared forward pass; computePolicy=false returns an empty logits vector.
+    [[nodiscard]] std::pair<float, std::vector<float>> forwardImpl(const FeatureTensor& input,
+                                                                   bool computePolicy) const;
+
     ModelMetadata metadata_{};
     bool fallbackMode_ = false;
 

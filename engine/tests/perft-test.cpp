@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -143,8 +144,8 @@ void testCheckmateAndStalemate() {
 void testSpecialRulesRegressionCorpus() {
     // 1. Castling cannot happen while in check
     // White king on e1 in check by black rook on e8, castling rights KQkq
-    // 4r3/8/8/8/8/8/8/R3K2R w KQ - 0 1
-    auto c1Opt = Position::fromFen("4r3/8/8/8/8/8/8/R3K2R w KQ - 0 1");
+    // 1k2r3/8/8/8/8/8/8/R3K2R w KQ - 0 1
+    auto c1Opt = Position::fromFen("1k2r3/8/8/8/8/8/8/R3K2R w KQ - 0 1");
     require(c1Opt.hasValue(), "Castling while in check FEN parses");
     auto c1 = *c1Opt;
     MoveList c1Moves;
@@ -154,8 +155,8 @@ void testSpecialRulesRegressionCorpus() {
 
     // 2. Castling cannot pass through check
     // Black rook attacks f1
-    // 5r2/8/8/8/8/8/8/R3K2R w KQ - 0 1
-    auto c2Opt = Position::fromFen("5r2/8/8/8/8/8/8/R3K2R w KQ - 0 1");
+    // 1k3r2/8/8/8/8/8/8/R3K2R w KQ - 0 1
+    auto c2Opt = Position::fromFen("1k3r2/8/8/8/8/8/8/R3K2R w KQ - 0 1");
     require(c2Opt.hasValue(), "Castling through check FEN parses");
     auto c2 = *c2Opt;
     MoveList c2Moves;
@@ -165,8 +166,8 @@ void testSpecialRulesRegressionCorpus() {
 
     // 3. Pinned piece cannot move off pin ray
     // White king on e1, white knight on e2, black rook on e8
-    // 4r3/8/8/8/8/8/4N3/4K3 w - - 0 1
-    auto pinOpt = Position::fromFen("4r3/8/8/8/8/8/4N3/4K3 w - - 0 1");
+    // 1k2r3/8/8/8/8/8/4N3/4K3 w - - 0 1
+    auto pinOpt = Position::fromFen("1k2r3/8/8/8/8/8/4N3/4K3 w - - 0 1");
     require(pinOpt.hasValue(), "Pin FEN parses");
     auto pinPos = *pinOpt;
     MoveList pinMoves;
@@ -306,6 +307,86 @@ void testRandomLegalGamesReversibility() {
 
 }  // namespace
 
+/// Visits every node of the legal move tree and checks, after each make and unmake,
+/// that the position is internally consistent, that the incremental hash equals a full
+/// recomputation, that its FEN describes a valid position with the same hash, and that
+/// unmake restores the exact previous state.
+void verifyTreeInvariants(Position& pos, int depth) {
+    if (depth == 0) {
+        return;
+    }
+    MoveList moves;
+    movegen::generateLegalMoves(pos, moves);
+    for (const Move move : moves) {
+        const std::string fenBefore = pos.toFen();
+        const std::uint64_t hashBefore = pos.zobristHash();
+
+        UndoState undo;
+        require(pos.makeMove(move, undo), "Legal move is accepted by makeMove");
+        require(pos.checkInvariants(), "Invariants hold after makeMove");
+        require(pos.zobristHash() == zobrist::computeHash(pos), "Incremental hash matches recomputation");
+        require(!movegen::isKingInCheck(pos, opposite(pos.sideToMove())), "Mover's king is not left in check");
+        const auto reparsed = Position::fromFen(pos.toFen());
+        require(reparsed.hasValue(), "Every reachable position serialises to a valid FEN");
+        require(reparsed->zobristHash() == pos.zobristHash(), "Reparsed FEN has the same hash");
+
+        verifyTreeInvariants(pos, depth - 1);
+
+        pos.unmakeMove(move, undo);
+        require(pos.toFen() == fenBefore, "unmakeMove restores every FEN field");
+        require(pos.zobristHash() == hashBefore, "unmakeMove restores the hash");
+    }
+}
+
+/// Deeper reference counts. Every expected value was cross-checked with an independent
+/// move generator (python-chess) before being recorded here. Sources: Chess Programming
+/// Wiki perft positions and the widely used perftsuite/TalkChess edge-case lists.
+void testReferenceSuite() {
+    struct Case {
+        const char* fen;
+        int depth;
+        std::uint64_t nodes;
+        const char* what;
+    };
+    const Case cases[] = {
+        {"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 5, 4865609, "start position"},
+        {"r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", 4, 4085603, "Kiwipete"},
+        {"8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 5, 674624, "CPW position 3"},
+        {"r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1", 4, 422333, "CPW position 4"},
+        {"r2q1rk1/pP1p2pp/Q4n2/bbp1p3/Np6/1B3NBn/pPPP1PPP/R3K2R b KQ - 0 1", 4, 422333, "position 4 mirrored"},
+        {"rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8", 4, 2103487, "CPW position 5"},
+        {"r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10", 4, 3894594, "CPW position 6"},
+        {"r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", 4, 314346, "castling both sides"},
+        {"n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1", 4, 182838, "promotions with captures"},
+        {"8/8/1k6/2b5/2pP4/8/5K2/8 b - d3 0 1", 6, 1440467, "en passant available"},
+        {"3k4/3p4/8/K1P4r/8/8/8/8 b - - 0 1", 6, 1134888, "en passant discovered check"},
+        {"8/8/4k3/8/2p5/8/B2P2K1/8 w - - 0 1", 6, 1015133, "en passant pinned pawn"},
+        {"5k2/8/8/8/8/8/8/4K2R w K - 0 1", 6, 661072, "short castle gives check"},
+        {"3k4/8/8/8/8/8/8/R3K3 w Q - 0 1", 6, 803711, "long castle gives check"},
+        {"r3k2r/1b4bq/8/8/8/8/7B/R3K2R w KQkq - 0 1", 4, 1274206, "castling rights lost by capture"},
+        {"r3k2r/8/3Q4/8/8/5q2/8/R3K2R b KQkq - 0 1", 4, 1720476, "castling prevented by attacks"},
+        {"2K2r2/4P3/8/8/8/8/8/3k4 w - - 0 1", 6, 3821001, "promote out of check"},
+        {"8/8/1P2K3/8/2n5/1q6/8/5k2 b - - 0 1", 5, 1004658, "discovered check"},
+        {"4k3/1P6/8/8/8/8/K7/8 w - - 0 1", 6, 217342, "promote to give check"},
+        {"8/P1k5/K7/8/8/8/8/8 w - - 0 1", 6, 92683, "underpromote to avoid stalemate"},
+        {"K1k5/8/P7/8/8/8/8/8 w - - 0 1", 6, 2217, "self stalemate"},
+        {"8/k1P5/8/1K6/8/8/8/8 w - - 0 1", 7, 567584, "stalemate and checkmate"},
+        {"8/8/2k5/5q2/5n2/8/5K2/8 b - - 0 1", 4, 23527, "double check"},
+    };
+    for (const auto& c : cases) {
+        auto posOpt = Position::fromFen(c.fen);
+        require(posOpt.hasValue(), "Reference suite FEN parses");
+        auto pos = *posOpt;
+        const std::uint64_t nodes = perft::perft(pos, c.depth);
+        if (nodes != c.nodes) {
+            std::cerr << c.what << " depth " << c.depth << ": expected " << c.nodes << ", got " << nodes << '\n';
+        }
+        require(nodes == c.nodes, "Reference suite perft count matches");
+        require(pos.toFen() == c.fen, "Perft leaves the position unchanged");
+        verifyTreeInvariants(pos, std::min(c.depth, 3));
+    }
+}
+
 int main() {
     testStartPositionPerft();
     testKiwipetePerft();
@@ -313,6 +394,7 @@ int main() {
     testPosition4Perft();
     testPosition5Perft();
     testPosition6Perft();
+    testReferenceSuite();
     testCheckmateAndStalemate();
     testSpecialRulesRegressionCorpus();
     testRandomLegalGamesReversibility();

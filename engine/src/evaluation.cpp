@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstdlib>
 
 #include "rooksac/attacks.hpp"
 #include "rooksac/bitboard.hpp"
@@ -24,6 +25,10 @@ constexpr std::int32_t kKnightPhase = 1;
 constexpr std::int32_t kBishopPhase = 1;
 constexpr std::int32_t kRookPhase = 2;
 constexpr std::int32_t kQueenPhase = 4;
+
+// Endgame passed-pawn terms (endgame component only).
+constexpr std::int32_t kUnstoppablePasser = 400;
+constexpr std::int32_t kRookBehindPasser = 20;
 
 EvalParameters initDefaultParameters() noexcept {
     EvalParameters p;
@@ -523,15 +528,138 @@ Score evaluatePiecesAndMobility(const Position& position, const EvalParameters& 
     return score;
 }
 
+Score evaluateEndgame(const Position& position, const EvalParameters& params) noexcept {
+    auto nonPawnMaterial = [&](Color color) {
+        std::int32_t total = 0;
+        for (std::size_t i = 1; i < 5; ++i) {
+            const auto type = static_cast<PieceType>(i + 1);  // pieceValues[0] is the pawn
+            total += static_cast<std::int32_t>(std::popcount(position.pieces(color, type))) *
+                     params.pieceValues[i].eg;
+        }
+        return total;
+    };
+    auto kingSquare = [&](Color color) {
+        return static_cast<Square>(std::countr_zero(position.pieces(color, PieceType::King)));
+    };
+
+    Score score{};
+    if (position.pieces(Color::White, PieceType::King) == 0 ||
+        position.pieces(Color::Black, PieceType::King) == 0) {
+        return score;
+    }
+
+    const std::int32_t whiteMaterial = nonPawnMaterial(Color::White);
+    const std::int32_t blackMaterial = nonPawnMaterial(Color::Black);
+    for (const Color strong : {Color::White, Color::Black}) {
+        const Color weak = (strong == Color::White) ? Color::Black : Color::White;
+        const std::int32_t advantage = (strong == Color::White) ? whiteMaterial - blackMaterial
+                                                                 : blackMaterial - whiteMaterial;
+        if (position.pieces(weak, PieceType::Pawn) != 0 || advantage < params.pieceValues[3].eg) {
+            continue;
+        }
+        const Square weakKing = kingSquare(weak);
+        const Square strongKing = kingSquare(strong);
+        const int wf = static_cast<int>(fileOf(weakKing));
+        const int wr = static_cast<int>(rankOf(weakKing));
+        const int sf = static_cast<int>(fileOf(strongKing));
+        const int sr = static_cast<int>(rankOf(strongKing));
+        // 0 when the defending king is on a centre square, 6 in a corner.
+        const int centreDistance = std::max(3 - wf, wf - 4) + std::max(3 - wr, wr - 4);
+        const int kingDistance = std::abs(wf - sf) + std::abs(wr - sr);
+        const std::int32_t bonus = 10 * centreDistance + 4 * (14 - kingDistance);
+        if (strong == Color::White) {
+            score.eg += bonus;
+        } else {
+            score.eg -= bonus;
+        }
+    }
+
+    // Passed pawns in the endgame: how close each king is to the pawn's path, whether a bare king
+    // can still catch the pawn (rule of the square), and a rook supporting it from behind.
+    auto distance = [](int f1, int r1, int f2, int r2) {
+        return std::max(std::abs(f1 - f2), std::abs(r1 - r2));
+    };
+    for (const Color us : {Color::White, Color::Black}) {
+        const Color them = (us == Color::White) ? Color::Black : Color::White;
+        const Bitboard theirPawns = position.pieces(them, PieceType::Pawn);
+        const Bitboard ourRooks = position.pieces(us, PieceType::Rook);
+        const bool theyHavePieces = ((us == Color::White) ? blackMaterial : whiteMaterial) > 0;
+        const int dir = (us == Color::White) ? 1 : -1;
+        const int promotionRank = (us == Color::White) ? 7 : 0;
+        const Square ourKing = kingSquare(us);
+        const Square theirKing = kingSquare(them);
+        const int okf = static_cast<int>(fileOf(ourKing));
+        const int okr = static_cast<int>(rankOf(ourKing));
+        const int tkf = static_cast<int>(fileOf(theirKing));
+        const int tkr = static_cast<int>(rankOf(theirKing));
+
+        Bitboard pawns = position.pieces(us, PieceType::Pawn);
+        while (pawns != 0) {
+            const Square sq = static_cast<Square>(std::countr_zero(pawns));
+            pawns &= (pawns - 1ULL);
+            const int f = static_cast<int>(fileOf(sq));
+            const int r = static_cast<int>(rankOf(sq));
+
+            Bitboard ahead = 0;   // squares in front of the pawn on its own file
+            Bitboard blockers = 0;  // squares in front on its own and adjacent files
+            for (int rr = r + dir; rr >= 0 && rr < 8; rr += dir) {
+                for (int ff = std::max(0, f - 1); ff <= std::min(7, f + 1); ++ff) {
+                    const Bitboard bit = 1ULL << static_cast<std::uint32_t>(rr * 8 + ff);
+                    blockers |= bit;
+                    if (ff == f) {
+                        ahead |= bit;
+                    }
+                }
+            }
+            if ((theirPawns & blockers) != 0) {
+                continue;
+            }
+
+            const int relativeRank = (us == Color::White) ? r : 7 - r;  // 1..6
+            const int stopRank = r + dir;
+            std::int32_t bonus = 0;
+
+            // Kings near the square in front of the pawn matter more the further it has advanced.
+            const int weight = std::max(0, relativeRank - 2);
+            bonus += weight * (5 * std::min(distance(tkf, tkr, f, stopRank), 5) -
+                               2 * std::min(distance(okf, okr, f, stopRank), 5));
+
+            // Rule of the square: against a bare king, a pawn with a clear path that the king
+            // cannot reach in time will promote.
+            if (!theyHavePieces && (ahead & position.totalOccupancy()) == 0) {
+                const int pawnMoves = std::min(5, 7 - relativeRank);  // a pawn on its start rank may double-push
+                int kingMoves = distance(tkf, tkr, f, promotionRank);
+                if (position.sideToMove() == them) {
+                    --kingMoves;
+                }
+                if (kingMoves > pawnMoves) {
+                    bonus += kUnstoppablePasser;
+                }
+            }
+
+            // A rook behind its own passed pawn supports the advance.
+            const Bitboard behind = (kFileA << static_cast<std::uint32_t>(f)) & ~ahead &
+                                    ~(1ULL << static_cast<std::uint32_t>(squareIndex(sq)));
+            if ((ourRooks & behind) != 0) {
+                bonus += kRookBehindPasser;
+            }
+
+            score.eg += (us == Color::White) ? bonus : -bonus;
+        }
+    }
+    return score;
+}
+
 EvalBreakdown evaluateBreakdown(const Position& position, const EvalParameters& params) noexcept {
     EvalBreakdown b;
     b.materialAndPst = evaluateMaterialAndPST(position, params);
     b.pawns = evaluatePawns(position, params);
     b.kingSafety = evaluateKingSafety(position, params);
     b.piecesAndMobility = evaluatePiecesAndMobility(position, params);
+    b.endgame = evaluateEndgame(position, params);
     b.phase = calculateGamePhase(position);
 
-    const Score totalScore = b.materialAndPst + b.pawns + b.kingSafety + b.piecesAndMobility;
+    const Score totalScore = b.materialAndPst + b.pawns + b.kingSafety + b.piecesAndMobility + b.endgame;
     b.blendedTotal = blendScore(totalScore, b.phase);
     b.sideToMoveScore = (position.sideToMove() == Color::White) ? b.blendedTotal : -b.blendedTotal;
     return b;
@@ -551,6 +679,9 @@ std::int32_t evaluate(const Position& position, const EvalParameters& params) no
 
     // 4. Piece activity and mobility
     totalScore += evaluatePiecesAndMobility(position, params);
+
+    // 5. Endgame technique
+    totalScore += evaluateEndgame(position, params);
 
     // 5. Game phase and tapered interpolation
     const std::int32_t phase = calculateGamePhase(position);

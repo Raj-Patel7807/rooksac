@@ -20,6 +20,11 @@ enum class FenParseError {
     InvalidEnPassantRank,
     InvalidHalfmoveClock,
     InvalidFullmoveNumber,
+    InvalidKingCount,
+    PawnOnBackRank,
+    SideNotToMoveInCheck,
+    InconsistentCastlingRights,
+    InconsistentEnPassantSquare,
 };
 
 [[nodiscard]] constexpr std::string_view fenParseErrorMessage(FenParseError error) noexcept {
@@ -50,6 +55,16 @@ enum class FenParseError {
             return "FEN halfmove clock must be a non-negative integer";
         case FenParseError::InvalidFullmoveNumber:
             return "FEN fullmove number must be a positive integer (>= 1)";
+        case FenParseError::InvalidKingCount:
+            return "FEN position must contain exactly one king per side";
+        case FenParseError::PawnOnBackRank:
+            return "FEN position must not contain pawns on rank 1 or rank 8";
+        case FenParseError::SideNotToMoveInCheck:
+            return "FEN position must not leave the side not to move in check";
+        case FenParseError::InconsistentCastlingRights:
+            return "FEN castling right requires its king and rook on their original squares";
+        case FenParseError::InconsistentEnPassantSquare:
+            return "FEN en-passant square requires an empty target, empty origin, and the pawn that just moved";
     }
     return "Unknown FEN parse error";
 }

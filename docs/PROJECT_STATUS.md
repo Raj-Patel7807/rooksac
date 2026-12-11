@@ -1,38 +1,87 @@
 # Project status
 
-This page is the authoritative status summary. It describes repository facts, not planned capabilities.
+Factual snapshot of what the repository does today. Planned work lives in the [roadmap](ROADMAP.md).
+Last verified: 2026-12-11 on Windows 11, GCC 14.2 (MinGW), Python 3.12 (uv), Node 22.
 
-## Implemented
+RookSac is a personal learning project: a C++20 chess engine, a supervised policy/value
+network trained offline in PyTorch, and a small web app for playing against the engine.
 
-- Repository governance: agent guidance, contribution guidance, security reporting policy, support guidance, formatting/editor settings, ignore rules, and text attributes.
-- MIT License: officially selected and committed in `LICENSE` with clear copyright ownership and provenance.
-- Native build foundation: CMake 3.23+, C++20 standard, CTest registration, Debug/Release presets, strict compiler warnings, and Ninja build integration.
-- CI quality gates: automated GitHub Actions workflow running C++ engine builds & CTest on Linux (GCC), Python FastAPI backend test suite, and Node.js frontend Vitest suite and production build.
-- Core chess primitives: strongly typed colors, pieces, files, ranks, squares, bitboards, masks, and compact move encoding with exhaustive primitive tests.
-- Position state and FEN parser: transactional FEN serialization and deserialization with structured errors, piece and occupancy bitboards with mailbox consistency, and reversible make/unmake move execution with `UndoState`.
-- Attack and pseudo-legal move generation: compile-time leaper attack lookup tables, ray-stepping slider attacks, square attack predicates, bounded `MoveList`, and pseudo-legal move generation covering all pieces, captures, promotions, en-passant, and castling paths.
-- Legal move generation and perft certification: king-safety filtering, castling path and check legality, en-passant discovered check prevention, check/checkmate/stalemate/fifty-move draw evaluation, and full perft and divide certification against canonical CPW benchmark suites.
-- Baseline agents and match harness: `Agent` interface, reproducible `RandomAgent` with injectable seed, 1-ply `GreedyAgent` using material balance, configurable `MaterialWeights`, and standalone match runner `rooksac_match_harness`.
-- Minimax and Negamax game-tree search: side-to-move-relative depth-limited negamax search, terminal state scoring (checkmate, stalemate, 50-move rule), mate-distance adjustments (`kMateScore - ply`), configurable leaf evaluators, `NegamaxAgent`, and search statistics reporting.
-- Alpha-Beta pruning and move ordering: fail-soft Alpha-Beta search with cutoffs, staged move ordering (capture-promotions, promotions, MVV-LVA captures, quiet moves), unpruned differential testing path (`searchMinimax`), and substantial node reduction verified.
-- Iterative deepening, quiescence, and time management: progressive deepening from depth 1 upward with PV-first move ordering, tactical quiescence search with check evasions and stand-pat rules, dedicated `TimeManager` with 100 ms hard reserve, emergency panic threshold (1500 ms), capped increment bonus, cooperative `SearchStopToken`, and guaranteed legal fallback moves.
-- UCI protocol and standalone executable: Universal Chess Interface protocol implementation (`rooksac::uci::EngineSession`) supporting `uci`, `isready`, `ucinewgame`, `position`, `go` (depth, movetime, wtime/btime/winc/binc, nodes, infinite), `stop`, and `quit`; strict stdout stream discipline, stderr diagnostic routing, per-depth UCI info output, and standalone `rooksac` executable.
-- Zobrist hashing and transposition table: deterministic 64-bit Zobrist keys updated incrementally on make/unmake and verified with full recalculation; memory-bounded `TranspositionTable` with 16-byte packed entries, depth-preferred replacement with generational aging, mate score ply normalization, and configurable UCI `Hash` option.
-- Classical tapered evaluation: tapered `(mg, eg)` score evaluation blended by non-pawn material game phase (24 total), colour-mirrored Piece-Square Tables (PSTs), pawn structure terms (isolated, doubled, passed), king safety penalties (missing shield pawns, semi-open files), piece activity (bishop pair, open rooks), safe mobility, and centralized `EvalParameters`.
-- Advanced classical search and benchmark suite: aspiration windows with fail-soft widening, Principal Variation Search (PVS), Late Move Reductions (LMR) with full-depth re-search, null-move pruning (NMP) with zugzwang safeguards, killer move heuristic (2 slots/ply), history heuristic table, `SearchOptions` feature isolation, canonical 8-position fixed FEN benchmark suite, standalone `rooksac_bench` executable, and protocol-safe UCI `bench` command.
-- Texel evaluation tuning, self-play matches, and SPRT: versioned evaluation parameter JSON serialization/deserialization schema, Texel sigmoid probability mapping and Mean Squared Error objective calculation, whole-game position dataset extraction and splitting (`tools/pgn_extract.py`), and Sequential Probability Ratio Test (SPRT) statistical decision engine in C++ and Python (`tools/sprt_match.py`).
-- Supervised policy-value neural network pipeline: offline PyTorch residual CNN architecture (`PolicyValueNet`) with 18-plane feature encoding, 4096-action move vocabulary, joint policy-value loss training pipeline, whole-game zero-leakage dataset validation, and model checkpointing (`research/nn/`).
-- Native neural evaluation and policy move ranking: self-contained native C++ neural inference module (`NeuralEvaluator`), 18-plane feature tensor extraction (`encodePosition`), value calibration mapping $v \in [-1, 1]$ to engine centipawns with side-to-move perspective, legal-only policy move ordering (`orderMovesByPolicy`), and selectable evaluation modes (`rooksac::neural::EvalMode`).
-- NNUE incremental accumulator evaluation research track: sparse 832-feature piece-square schema, int16 hidden accumulator with incremental update rules (`updateAccumulator`), exact make/unmake parity certification, and perspective symmetry verification (`rooksac::nnue::NnueEvaluator`).
-- Scalable FastAPI backend and bounded engine orchestration: modular backend architecture (`app/backend/`), bounded worker pool (`BoundedEnginePool`) using `asyncio.Semaphore` with persistent worker process reuse, eliminating process startup overhead, versioned REST APIs (`/api/v1/health`, `/api/v1/analysis`, `/api/v1/pgn/import`), and safe stdio UCI communication.
-- Frontend web application: React 19 single-page client under `app/frontend/` with interactive chessboard, real-time analysis display, PGN viewer, and WebSocket client.
+## Implemented and verified by automated tests
 
-## Current focus & readiness
+| Area | What exists | Evidence |
+| --- | --- | --- |
+| Core rules | Bitboards, FEN parsing with rejection of impossible positions, make/unmake with `UndoState`, legal move generation (castling, en passant, promotions), checkmate/stalemate/50-move/insufficient material | `rooksac.position`, `rooksac.movegen`, `rooksac.perft` (23-position reference suite to depth 4–7, full-tree invariant walk) |
+| Hashing | Incremental Zobrist keys, checked against full recomputation at every perft-walk node | `rooksac.zobrist_tt`, `rooksac.perft` |
+| Search | Negamax alpha-beta, iterative deepening, quiescence, TT, PVS, aspiration windows, null-move pruning, LMR, killers, history, SEE, check extension; full PV in UCI output; repetition draws along the search path and against UCI game history | `rooksac.search`, `rooksac.uci`, `rooksac.tactical` |
+| Evaluation | Tapered classical evaluation (PeSTO PSTs, pawn structure, king safety, mobility, bishop pair, rook files); endgame mop-up and passed-pawn terms (king distance, rule of the square, rook behind passer) | `rooksac.eval`, `rooksac.endgame` (KQK/KRK mates within fifty moves, K+P and pawn-race promotions) |
+| Time / UCI | Time manager (movetime, clocks, increments), UCI session incl. `EvalMode`, `ModelPath`, `UsePolicy`, `NeuralWeight`, `Hash`, `bench` | `rooksac.uci` |
+| Native inference | `.rks` v2 loader with SHA-256 check, residual CNN forward pass, 18-plane encoding matching Python golden tensors, policy move ordering, reported classical fallback; loaded-model path tested with a synthetic model generated at test time | `rooksac.neural_eval`, `rooksac.uci` |
+| ML pipeline | One command (`python -m research.pipeline run`) from `.pgn`/`.pgn.gz`/`.pgn.zst` through streaming header filters, sampling, game-level hash split, streamed training, held-out evaluation, `.rks` export and a native C++ parity check, with fingerprinted resumable stages | `research/tests` (smoke test of the whole pipeline on a 300-game Lichess fixture) |
+| Backend | FastAPI `/live`, `/ready`, `/health`, `/analysis`, `/pgn/import`, versioned WebSocket analysis with cancel; bounded pool with deadlines, kill-on-cancel and crash restart; FEN legality validation; rate limiting | `app/backend/tests` (includes real-engine runtime tests) |
+| Frontend | React 19 app: engine or two-player games with side choice, depth-based levels, clocks with flag fall, move navigation, keyboard move input, promotion, results, saved games and PGN; live WebSocket analysis with PV; persisted settings | `app/frontend` Vitest suite, Playwright E2E (`npm run e2e`) |
 
-- **Production Readiness**: Verified across all quality gates:
-  - 15/15 native C++ CTest test suites pass (0 failures), including core types, position, movegen, perft regression, minimax/alpha-beta search, UCI protocol, Zobrist TT, evaluation, tuning, neural evaluation, NNUE accumulator, benchmark, and tactical puzzle suites.
-  - 10/10 FastAPI backend integration tests pass, verifying health readiness, rate limiting, depth bounds, and PGN payload ingestion.
-  - 22/22 ML and research pipeline tests pass, covering planar tensor parity, streaming PGN extraction, and residual CNN training.
-  - 7/7 tool and deployment smoke tests pass, including Dockerfile syntax and container contracts.
-  - Frontend TypeScript typechecking, linting, and 19/19 Vitest unit tests pass cleanly.
-  - Complete evidence and verification instructions recorded in [PRODUCTION_CHECKLIST.md](PRODUCTION_CHECKLIST.md).
+## Implemented but not adequately tested
+
+- C++ inference against a trained model runs only when an ignored local `research/checkpoints/model_test.rks` exists. The synthetic-model test and the Python parity test (`research/tests/test_native_parity.py`, which needs a built probe) cover the same code path otherwise.
+- Frontend E2E: Playwright runs against the real backend and engine locally. It is not part of CI, and only Chromium (desktop and Pixel 7 emulation) is tested.
+- Docker and Render/Vercel configuration: static Dockerfile checks are automated. Both images were built and run together by hand in Phase 08 (see below); `docker compose up` itself was not run, and Render/Vercel deploys were never tried.
+
+## Partially implemented
+
+- **Difficulty:** six levels set only the search depth; they are not calibrated to any rating scale.
+- **Strength measurement:** match harness and SPRT tooling exist; the only recorded match (depth-2 negamax vs greedy, 20 games) is not a rating.
+
+## Not implemented
+
+- A well-trained model. The only real-data model so far is a first run of 1 epoch (see [ML pipeline](ml/README.md#first-real-run-2026-12-11)); it predicts the played move about a quarter of the time and its value head is weak. Inside the engine it is far weaker than classical: about 1000 times fewer nodes per second, and Hybrid scored 37.5% over 20 games (see [ML docs, section 5](ml/README.md#5-using-a-model-in-the-engine)).
+- A fast neural evaluation (incrementally updated network); the current CNN forward pass manages under 1.1k NPS.
+- PGN export in the play view (not verified to exist).
+
+## Kept but outside the core path
+
+`tuning.cpp` (evaluation MSE, parameter JSON, SPRT calculator; no optimiser loop) and the random/greedy/negamax agents used by `rooksac_match_harness`. Both are small and tested, so they were kept in Phase 03. The NNUE placeholder, which had fixed weights and was never called, was removed.
+
+## Known defects
+
+- **Odd/even score swing:** the start-position score still alternates with depth (92 cp at depth 7, 0 at depth 8), the usual odd/even effect: in odd-depth searches White makes one more developing move. A 15 cp tempo bonus only reduced the swing slightly and lost a 120-game match (44.6%, M-005), so it was not kept. The PV is now reported in full.
+
+## Verification results (2026-12-11)
+
+Run on Windows 11 with GCC 14.2 (MinGW runtime first on `PATH`), Python 3.12, Node 22.
+
+| Suite | Command | Result |
+| --- | --- | --- |
+| C++ engine (clean Release build) | `ctest --test-dir build --output-on-failure` | 15/15 passed |
+| Backend | `uv run python -m unittest discover -s app/backend/tests` | 10/10 passed |
+| Research | `uv run python -m unittest discover -s research/tests` | 22/22 passed |
+| Tools | `uv run python -m unittest discover -s tools/tests` | 7/7 passed |
+| Frontend | `npm run lint` · `npx tsc -b` · `npm test` · `npm run build` · `npm run e2e` | clean · clean · 37/37 passed · built · 6/6 passed |
+
+Phase 02 (2026-12-11): all 15 C++ suites also pass under AddressSanitizer + UndefinedBehaviorSanitizer (GCC 13.3, Debug, WSL Ubuntu 24.04, `-DROOKSAC_ENABLE_SANITIZERS=ON`) with no sanitizer reports. The Release perft suite takes about 2 s; under ASan it takes about 10 min.
+
+Phase 03 (2026-12-11): 15/15 C++ suites pass (new `rooksac.endgame`, NNUE placeholder test removed); tools 7/7. Change-by-change match results are in [ENGINE_STRENGTH.md](ENGINE_STRENGTH.md); the three kept changes are inconclusive, and the rejected tempo bonus measured negative.
+
+Phase 04 (2026-12-11): C++ 15/15, research 39/39 (includes the pipeline smoke test and the native parity test), tools 7/7, backend 10/10. One real pipeline run on January–March 2014 Lichess data, stopped after one epoch to save time.
+
+Phase 06 (2026-12-11): C++ 15/15, research 39/39, tools 7/7, backend 27/27 (17 new runtime tests, most starting real engine processes). Backend image built with Docker 29.5 and run by hand:
+- runs as uid 10001
+- `/live` and `/ready` return 200
+- `/health` reports Classical with no model
+- mate-in-one analysis returns `score_mate: 1`
+- an illegal FEN returns 400
+- `docker stop` exits with code 0 in about 1 s
+
+Phase 07 (2026-12-11): frontend lint, typecheck and build are clean; Vitest 37/37 and Playwright 6/6 pass against the real backend and engine. Backend 28/28.
+
+Phase 08 (2026-12-11, release candidate v1.0.0-rc.1, classical-only):
+- clean Release and Debug builds: 15/15 each
+- ASan + UBSan (WSL): 15/15, no sanitizer reports
+- backend 28/28, research 39/39, tools 7/7
+- frontend from a clean `npm ci`: lint and typecheck clean, Vitest 37/37, build OK, Playwright 6/6
+- the backend and frontend images were built and run together on a private network: backend healthy as uid 10001, frontend healthy as `nginx` (uid 101; its healthcheck was fixed to probe `127.0.0.1`), serves the app and proxies `/api` to the backend, and a mate-in-one analysis through the proxy returns `score_mate: 1`; both containers stop cleanly
+- real-model parity re-checked (64 positions)
+- match against `main`: 60 games, 55.0%, inconclusive
+
+Details and the release gate are in the [release notes](releases/v1.0.0-rc.1.md).
+
+Not run: clang-tidy, `docker compose up` with the checked-in file (its fixed container names clashed with other local containers), CI on GitHub, a real UCI GUI.

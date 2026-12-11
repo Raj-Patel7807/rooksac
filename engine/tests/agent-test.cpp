@@ -25,14 +25,14 @@ void testMaterialEvaluation() {
     require(eval::evaluateMaterial(startPos) == 0, "Start position material balance is 0");
     require(eval::evaluateMaterialSideToMove(startPos) == 0, "Start position material balance for side to move is 0");
 
-    // Position with White up a queen: 8/8/8/8/8/8/8/k3Q2K w - - 0 1
-    auto upQueenOpt = Position::fromFen("8/8/8/8/8/8/8/k3Q2K w - - 0 1");
+    // Position with White up a queen: k7/8/8/8/8/8/8/4Q2K w - - 0 1
+    auto upQueenOpt = Position::fromFen("k7/8/8/8/8/8/8/4Q2K w - - 0 1");
     require(upQueenOpt.hasValue(), "FEN up a queen parses");
     require(eval::evaluateMaterial(*upQueenOpt) == 900, "White is +900 centipawns with Queen");
     require(eval::evaluateMaterialSideToMove(*upQueenOpt) == 900, "Side to move White has +900");
 
     // Change side to move to Black
-    auto blackTurnOpt = Position::fromFen("8/8/8/8/8/8/8/k3Q2K b - - 0 1");
+    auto blackTurnOpt = Position::fromFen("k7/8/8/8/8/8/8/4Q2K b - - 0 1");
     require(blackTurnOpt.hasValue(), "FEN black turn parses");
     require(eval::evaluateMaterial(*blackTurnOpt) == 900, "White perspective is still +900");
     require(eval::evaluateMaterialSideToMove(*blackTurnOpt) == -900, "Side to move Black is -900");

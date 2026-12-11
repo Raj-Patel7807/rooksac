@@ -1,767 +1,319 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Chess } from "chess.js";
-import type { Square } from "chess.js";
+import { ArrowUpDown, Flag, Handshake, Loader2, RotateCcw, Undo2 } from "lucide-react";
 import { Board } from "../board/Board";
-import type { BoardTheme } from "../board/Board";
-import { MoveList } from "./MoveList";
+import { MoveInput } from "../board/MoveInput";
 import { PromotionDialog } from "../board/PromotionDialog";
-import { PlayerHeader } from "./PlayerHeader";
-import { GameOverModal } from "./GameOverModal";
-import { TimeControlPicker, TIME_PRESETS } from "./TimeControlPicker";
-import type { TimeControlPreset } from "./TimeControlPicker";
 import { Button } from "../ui/Button";
-import { apiClient } from "../../api/client";
-import type {
-    SavedGame,
-    UserSettings,
-    AnalysisResponse,
-} from "../../api/types";
+import { GameOverModal } from "./GameOverModal";
+import { GameSetup } from "./GameSetup";
+import type { SetupChoice } from "./GameSetup";
+import { MoveList } from "./MoveList";
+import { PlayerHeader } from "./PlayerHeader";
+import { DEFAULT_LEVEL, ENGINE_LEVELS } from "../../game/engine";
+import { remainingMs } from "../../game/clock";
+import { buildPgn, checkedKingSquare, material, parseTypedMove, pgnDate, resultTag, sideName } from "../../game/rules";
+import type { GameResult } from "../../game/rules";
+import { TIME_PRESETS, presetLabel } from "../../game/timeControls";
+import { usePlayGame } from "../../game/usePlayGame";
+import type { GameConfig } from "../../game/usePlayGame";
+import { usePersistentState } from "../../hooks/usePersistentState";
+import type { SavedGame, UserSettings } from "../../api/types";
 import { soundFx } from "../../utils/sound";
-import {
-    RotateCcw,
-    Flag,
-    Handshake,
-    ArrowUpDown,
-    Volume2,
-    VolumeX,
-    ChevronDown,
-    ChevronUp,
-    Cpu,
-} from "lucide-react";
 
 export interface PlayScreenProps {
     settings: UserSettings;
-    onSaveGame?: (game: SavedGame) => void;
+    onSaveGame: (game: SavedGame) => void;
 }
 
-export const PlayScreen: React.FC<PlayScreenProps> = ({
-    settings,
-    onSaveGame,
-}) => {
-    const [game, setGame] = useState<Chess>(new Chess());
-    const [fen, setFen] = useState<string>(game.fen());
-    const [history, setHistory] = useState<string[]>([]);
-    const [orientation, setOrientation] = useState<"white" | "black">("white");
-    const [boardTheme, setBoardTheme] = useState<BoardTheme>("standard");
-    const [soundOn, setSoundOn] = useState<boolean>(true);
+const DEFAULT_SETUP: SetupChoice = { mode: "engine", side: "w", level: DEFAULT_LEVEL, timeControlId: "none" };
 
-    // Time controls
-    const [timePreset, setTimePreset] = useState<TimeControlPreset>(
-        TIME_PRESETS[3],
-    ); // 3+2 default
-    const [whiteTimeMs, setWhiteTimeMs] = useState<number>(
-        timePreset.baseMinutes * 60 * 1000,
+function isSetupChoice(v: unknown): v is SetupChoice {
+    const s = v as SetupChoice;
+    return (
+        typeof v === "object" &&
+        v !== null &&
+        (s.mode === "engine" || s.mode === "local") &&
+        ["w", "b", "random"].includes(s.side) &&
+        ENGINE_LEVELS.some((l) => l.level === s.level) &&
+        (s.timeControlId === "none" || TIME_PRESETS.some((p) => p.id === s.timeControlId))
     );
-    const [blackTimeMs, setBlackTimeMs] = useState<number>(
-        timePreset.baseMinutes * 60 * 1000,
-    );
-    const [isClockRunning, setIsClockRunning] = useState<boolean>(false);
+}
 
-    // Interaction & UI state
-    const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
-    const [legalTargetSquares, setLegalTargetSquares] = useState<string[]>([]);
-    const [lastMove, setLastMove] = useState<{
-        from: string;
-        to: string;
-    } | null>(null);
-    const [pendingMove, setPendingMove] = useState<{
-        from: string;
-        to: string;
-    } | null>(null);
-    const [showPromotion, setShowPromotion] = useState(false);
-    const [isEngineThinking, setIsEngineThinking] = useState(false);
-    const [gameOverInfo, setGameOverInfo] = useState<{
-        isOpen: boolean;
-        winner: "white" | "black" | "draw" | null;
-        reason: string;
-    }>({ isOpen: false, winner: null, reason: "" });
-
-    // Optional collapsible analysis info
-    const [showAnalysis, setShowAnalysis] = useState<boolean>(false);
-    const [latestEval, setLatestEval] = useState<AnalysisResponse | null>(null);
-
-    // Captured pieces
-    const [whiteCaptures, setWhiteCaptures] = useState<string[]>([]);
-    const [blackCaptures, setBlackCaptures] = useState<string[]>([]);
-
-    // Sync sound setting
-    useEffect(() => {
-        soundFx.setEnabled(soundOn);
-    }, [soundOn]);
-
-    // Compute captured pieces from current board
-    const updateCaptures = useCallback((chess: Chess) => {
-        const startCounts: Record<string, number> = {
-            p: 8,
-            n: 2,
-            b: 2,
-            r: 2,
-            q: 1,
-        };
-        const currentCountsW: Record<string, number> = {
-            p: 0,
-            n: 0,
-            b: 0,
-            r: 0,
-            q: 0,
-        };
-        const currentCountsB: Record<string, number> = {
-            p: 0,
-            n: 0,
-            b: 0,
-            r: 0,
-            q: 0,
-        };
-
-        const board = chess.board();
-        for (const row of board) {
-            for (const piece of row) {
-                if (piece && piece.type !== "k") {
-                    if (piece.color === "w") {
-                        currentCountsW[piece.type] =
-                            (currentCountsW[piece.type] || 0) + 1;
-                    } else {
-                        currentCountsB[piece.type] =
-                            (currentCountsB[piece.type] || 0) + 1;
-                    }
-                }
-            }
-        }
-
-        const symbolMapW: Record<string, string> = {
-            p: "♙",
-            n: "♘",
-            b: "♗",
-            r: "♖",
-            q: "♕",
-        };
-        const symbolMapB: Record<string, string> = {
-            p: "♟",
-            n: "♞",
-            b: "♝",
-            r: "♜",
-            q: "♛",
-        };
-
-        const wCaps: string[] = [];
-        const bCaps: string[] = [];
-
-        for (const type of ["p", "n", "b", "r", "q"]) {
-            const lostByBlack = Math.max(
-                0,
-                startCounts[type] - currentCountsB[type],
-            );
-            for (let i = 0; i < lostByBlack; ++i) wCaps.push(symbolMapB[type]);
-
-            const lostByWhite = Math.max(
-                0,
-                startCounts[type] - currentCountsW[type],
-            );
-            for (let i = 0; i < lostByWhite; ++i) bCaps.push(symbolMapW[type]);
-        }
-
-        setWhiteCaptures(wCaps);
-        setBlackCaptures(bCaps);
-    }, []);
-
-    // Clock countdown timer
-    const lastTickRef = useRef<number>(Date.now());
-    useEffect(() => {
-        if (!isClockRunning || game.isGameOver()) return;
-
-        lastTickRef.current = Date.now();
-        const interval = setInterval(() => {
-            const now = Date.now();
-            const delta = now - lastTickRef.current;
-            lastTickRef.current = now;
-
-            if (game.turn() === "w") {
-                setWhiteTimeMs((prev) => {
-                    const next = Math.max(0, prev - delta);
-                    if (next === 0) {
-                        handleTimeOut("white");
-                    }
-                    return next;
-                });
-            } else {
-                setBlackTimeMs((prev) => {
-                    const next = Math.max(0, prev - delta);
-                    if (next === 0) {
-                        handleTimeOut("black");
-                    }
-                    return next;
-                });
-            }
-        }, 100);
-
-        return () => clearInterval(interval);
-    }, [isClockRunning, game]);
-
-    const handleTimeOut = (flaggedColor: "white" | "black") => {
-        setIsClockRunning(false);
-        soundFx.playGameOver();
-        const winner = flaggedColor === "white" ? "black" : "white";
-        setGameOverInfo({
-            isOpen: true,
-            winner,
-            reason: `${flaggedColor === "white" ? "White" : "Black"} ran out of time`,
-        });
+function toConfig(setup: SetupChoice, random: () => number = Math.random): GameConfig {
+    const preset = TIME_PRESETS.find((p) => p.id === setup.timeControlId);
+    return {
+        mode: setup.mode,
+        humanColor: setup.side === "random" ? (random() < 0.5 ? "w" : "b") : setup.side,
+        level: setup.level,
+        timeControl: preset ? { baseMinutes: preset.baseMinutes, incrementSeconds: preset.incrementSeconds } : null,
     };
+}
 
-    const checkGameOverConditions = useCallback((chess: Chess) => {
-        if (chess.isCheckmate()) {
-            setIsClockRunning(false);
-            soundFx.playGameOver();
-            const winner = chess.turn() === "w" ? "black" : "white";
-            setGameOverInfo({
-                isOpen: true,
-                winner,
-                reason: "Checkmate",
-            });
-        } else if (chess.isDraw()) {
-            setIsClockRunning(false);
-            soundFx.playGameOver();
-            let reason = "Draw";
-            if (chess.isStalemate()) reason = "Stalemate";
-            else if (chess.isThreefoldRepetition())
-                reason = "Threefold repetition";
-            else if (chess.isInsufficientMaterial())
-                reason = "Insufficient material";
-            setGameOverInfo({
-                isOpen: true,
-                winner: "draw",
-                reason,
-            });
+function resultTitle(result: GameResult, config: GameConfig): string {
+    if (result.winner === null) return "Draw";
+    if (config.mode === "engine") return result.winner === config.humanColor ? "You won" : "RookSac won";
+    return `${sideName(result.winner)} won`;
+}
+
+export const PlayScreen: React.FC<PlayScreenProps> = ({ settings, onSaveGame }) => {
+    const [setup, setSetup] = usePersistentState<SetupChoice>("rooksac.setup.v1", DEFAULT_SETUP, isSetupChoice);
+    // Until "Start game" the board is idle: a local-mode placeholder never triggers engine moves.
+    const game = usePlayGame({ mode: "local", humanColor: "w", level: setup.level, timeControl: null });
+    const { config } = game;
+    const [showSetup, setShowSetup] = useState(true);
+    const [flipped, setFlipped] = useState(false);
+    const [viewPly, setViewPly] = useState<number | null>(null);
+    const [selected, setSelected] = useState<string | null>(null);
+    const [pendingPromotion, setPendingPromotion] = useState<{ from: string; to: string } | null>(null);
+    const [dismissedResult, setDismissedResult] = useState<GameResult | null>(null);
+    const [savedResult, setSavedResult] = useState<GameResult | null>(null);
+    const [notice, setNotice] = useState<string | null>(null);
+
+    useEffect(() => soundFx.setEnabled(settings.soundEnabled), [settings.soundEnabled]);
+
+    // Sounds for every new move and for the end of the game.
+    const lastMove = game.moves[game.moves.length - 1];
+    const playedCount = useRef(0);
+    useEffect(() => {
+        if (game.moves.length > playedCount.current && lastMove) {
+            if (lastMove.san.endsWith("+") || lastMove.san.endsWith("#")) soundFx.playCheck();
+            else if (lastMove.captured) soundFx.playCapture();
+            else soundFx.playMove();
         }
-    }, []);
+        playedCount.current = game.moves.length;
+    }, [game.moves.length, lastMove]);
+    useEffect(() => {
+        if (game.result) soundFx.playGameOver();
+    }, [game.result]);
 
-    // Trigger engine reply
-    const executeEngineMove = async (currentChess: Chess) => {
-        if (currentChess.isGameOver()) return;
-        setIsEngineThinking(true);
-        try {
-            const resp = await apiClient.requestAnalysis({
-                fen: currentChess.fen(),
-                depth: settings.engineDepth,
-                movetime_ms: settings.engineMoveTimeMs,
-            });
+    const shownPly = viewPly ?? game.moves.length;
+    const isLive = shownPly === game.moves.length;
+    const shownFen = game.fens[shownPly] ?? game.fen;
+    const shownBoard = useMemo(() => new Chess(shownFen), [shownFen]);
+    const mat = useMemo(() => material(shownBoard), [shownBoard]);
+    const canInteract = isLive && game.isHumanTurn && !showSetup;
 
-            setLatestEval(resp);
+    const baseOrientation = config.mode === "engine" ? config.humanColor : "w";
+    const bottom = flipped ? (baseOrientation === "w" ? "b" : "w") : baseOrientation;
+    const top = bottom === "w" ? "b" : "w";
 
-            if (resp.best_move && resp.best_move !== "(none)") {
-                const from = resp.best_move.substring(0, 2);
-                const to = resp.best_move.substring(2, 4);
-                const promotion =
-                    resp.best_move.length > 4 ? resp.best_move[4] : undefined;
+    const playerName = (side: "w" | "b") =>
+        config.mode === "local" ? sideName(side) : side === config.humanColor ? "You" : `RookSac (level ${config.level})`;
+    const clockFor = (side: "w" | "b") => (game.clock ? remainingMs(game.clock, side, game.now) : null);
 
-                const isCapture = currentChess.get(to as Square) !== null;
-                const move = currentChess.move({ from, to, promotion });
-                if (move) {
-                    setFen(currentChess.fen());
-                    setHistory(currentChess.history());
-                    setLastMove({ from, to });
-                    updateCaptures(currentChess);
-
-                    // Add increment to Black's clock
-                    setBlackTimeMs(
-                        (t) => t + timePreset.incrementSeconds * 1000,
-                    );
-
-                    if (currentChess.inCheck()) {
-                        soundFx.playCheck();
-                    } else if (isCapture) {
-                        soundFx.playCapture();
-                    } else {
-                        soundFx.playMove();
-                    }
-
-                    checkGameOverConditions(currentChess);
-                }
-            }
-        } catch (err) {
-            console.error("Engine move error:", err);
-        } finally {
-            setIsEngineThinking(false);
+    const attempt = (from: string, to: string, promotion?: string): boolean => {
+        const outcome = game.tryMove(from, to, promotion);
+        if (outcome === "needs-promotion") {
+            setPendingPromotion({ from, to });
+            return false;
         }
-    };
-
-    // Perform a human move safely
-    const makeMove = (
-        from: string,
-        to: string,
-        promotion?: "q" | "r" | "b" | "n",
-    ): boolean => {
-        if (isEngineThinking || game.isGameOver()) return false;
-
-        try {
-            const isCapture = game.get(to as Square) !== null;
-            const move = game.move({ from, to, promotion });
-            if (!move) return false;
-
-            // Start clock on first move
-            if (!isClockRunning && history.length === 0) {
-                setIsClockRunning(true);
-            }
-
-            // Add increment
-            setWhiteTimeMs((t) => t + timePreset.incrementSeconds * 1000);
-
-            setFen(game.fen());
-            setHistory(game.history());
-            setLastMove({ from, to });
-            setSelectedSquare(null);
-            setLegalTargetSquares([]);
-            updateCaptures(game);
-
-            if (game.inCheck()) {
-                soundFx.playCheck();
-            } else if (isCapture) {
-                soundFx.playCapture();
-            } else {
-                soundFx.playMove();
-            }
-
-            checkGameOverConditions(game);
-
-            if (!game.isGameOver() && game.turn() === "b") {
-                setTimeout(() => executeEngineMove(game), 250);
-            }
+        if (outcome === "moved") {
+            setSelected(null);
             return true;
+        }
+        return false;
+    };
+
+    const onSquareClick = (square: string) => {
+        if (!canInteract) return;
+        if (selected && selected !== square && attempt(selected, square)) return;
+        if (pendingPromotion) return;
+        const piece = game.currentGame().get(square as never);
+        setSelected(piece && piece.color === game.turn && square !== selected ? square : null);
+    };
+
+    const onTypedMove = (text: string): string | null => {
+        if (!canInteract) return "It is not your turn.";
+        const move = parseTypedMove(game.currentGame(), text);
+        if (!move) return `"${text.trim()}" is not a legal move here.`;
+        return game.tryMove(move.from, move.to, move.promotion) === "moved" ? null : "That move could not be played.";
+    };
+
+    const start = () => {
+        game.newGame(toConfig(setup));
+        setShowSetup(false);
+        setViewPly(null);
+        setSelected(null);
+        setPendingPromotion(null);
+        setDismissedResult(null);
+        setSavedResult(null);
+        setNotice(null);
+        setFlipped(false);
+    };
+
+    const pgnHeaders = (): Record<string, string> => ({
+        Event: config.mode === "engine" ? "RookSac engine game" : "RookSac local game",
+        Site: "RookSac",
+        Date: pgnDate(),
+        White: config.mode === "engine" ? (config.humanColor === "w" ? "Player" : `RookSac level ${config.level}`) : "White",
+        Black: config.mode === "engine" ? (config.humanColor === "b" ? "Player" : `RookSac level ${config.level}`) : "Black",
+        Result: resultTag(game.result),
+        ...(config.timeControl
+            ? { TimeControl: `${config.timeControl.baseMinutes * 60}+${config.timeControl.incrementSeconds}` }
+            : {}),
+        ...(game.result ? { Termination: game.result.reason } : {}),
+    });
+    const currentPgn = () => buildPgn(game.moves.map((m) => m.san), pgnHeaders());
+
+    const saveGame = () => {
+        const headers = pgnHeaders();
+        onSaveGame({
+            id: `${Date.now()}`,
+            date: headers.Date,
+            pgn: currentPgn(),
+            white: headers.White,
+            black: headers.Black,
+            result: headers.Result,
+        });
+        setSavedResult(game.result);
+        setNotice("Game saved to your library.");
+    };
+
+    const copyPgn = async () => {
+        try {
+            await navigator.clipboard.writeText(currentPgn());
+            setNotice("PGN copied to the clipboard.");
         } catch {
-            return false;
+            setNotice("Copy failed: the browser blocked clipboard access.");
         }
     };
 
-    // Piece drag and drop handler
-    const handlePieceDrop = (
-        sourceSquare: string,
-        targetSquare: string,
-    ): boolean => {
-        if (isEngineThinking || game.isGameOver() || game.turn() !== "w")
-            return false;
+    const last = isLive ? lastMove : game.moves[shownPly - 1];
+    const targets =
+        selected && settings.showLegalMoves
+            ? game.legalTargets(selected).map((sq) => ({ square: sq, capture: Boolean(shownBoard.get(sq as never)) }))
+            : [];
 
-        // Check for promotion
-        const moves = game.moves({ verbose: true });
-        const isPromo = moves.some(
-            (m) =>
-                m.from === sourceSquare && m.to === targetSquare && m.promotion,
-        );
+    const header = (side: "w" | "b") => (
+        <PlayerHeader
+            name={playerName(side)}
+            isEngine={config.mode === "engine" && side !== config.humanColor}
+            timeMs={clockFor(side)}
+            isActive={!game.result && game.clock?.running === side}
+            captured={mat.capturedBy[side]}
+            capturedColor={side === "w" ? "b" : "w"}
+            advantage={side === "w" ? mat.balance : -mat.balance}
+        />
+    );
 
-        if (isPromo) {
-            setPendingMove({ from: sourceSquare, to: targetSquare });
-            setShowPromotion(true);
-            return false;
-        }
-
-        return makeMove(sourceSquare, targetSquare);
-    };
-
-    // Square click handler for click-to-move
-    const handleSquareClick = (square: string) => {
-        if (isEngineThinking || game.isGameOver() || game.turn() !== "w")
-            return;
-
-        if (selectedSquare) {
-            if (selectedSquare === square) {
-                // Deselect
-                setSelectedSquare(null);
-                setLegalTargetSquares([]);
-                return;
-            }
-
-            // Try move to square
-            const moves = game.moves({ verbose: true });
-            const isPromo = moves.some(
-                (m) =>
-                    m.from === selectedSquare && m.to === square && m.promotion,
-            );
-
-            if (isPromo) {
-                setPendingMove({ from: selectedSquare, to: square });
-                setShowPromotion(true);
-                setSelectedSquare(null);
-                setLegalTargetSquares([]);
-                return;
-            }
-
-            const moved = makeMove(selectedSquare, square);
-            if (moved) return;
-        }
-
-        // Select piece if it's White's
-        const piece = game.get(square as Square);
-        if (piece && piece.color === "w") {
-            setSelectedSquare(square);
-            const moves = game.moves({
-                square: square as Square,
-                verbose: true,
-            });
-            setLegalTargetSquares(moves.map((m) => m.to));
-        } else {
-            setSelectedSquare(null);
-            setLegalTargetSquares([]);
-        }
-    };
-
-    const handlePromotionSelect = (piece: "q" | "r" | "b" | "n") => {
-        if (!pendingMove) return;
-        makeMove(pendingMove.from, pendingMove.to, piece);
-        setShowPromotion(false);
-        setPendingMove(null);
-    };
-
-    // Start new game
-    const handleNewGame = () => {
-        const newG = new Chess();
-        setGame(newG);
-        setFen(newG.fen());
-        setHistory([]);
-        setSelectedSquare(null);
-        setLegalTargetSquares([]);
-        setLastMove(null);
-        setIsClockRunning(false);
-        setWhiteTimeMs(timePreset.baseMinutes * 60 * 1000);
-        setBlackTimeMs(timePreset.baseMinutes * 60 * 1000);
-        setWhiteCaptures([]);
-        setBlackCaptures([]);
-        setGameOverInfo({ isOpen: false, winner: null, reason: "" });
-        setLatestEval(null);
-    };
-
-    // Resign
-    const handleResign = () => {
-        if (game.isGameOver()) return;
-        setIsClockRunning(false);
-        soundFx.playGameOver();
-        setGameOverInfo({
-            isOpen: true,
-            winner: "black",
-            reason: "White resigned",
-        });
-    };
-
-    // Offer draw
-    const handleOfferDraw = () => {
-        if (game.isGameOver()) return;
-        setIsClockRunning(false);
-        soundFx.playGameOver();
-        setGameOverInfo({
-            isOpen: true,
-            winner: "draw",
-            reason: "Draw agreed",
-        });
-    };
-
-    // Change time control
-    const handleSelectTimeControl = (preset: TimeControlPreset) => {
-        setTimePreset(preset);
-        setWhiteTimeMs(preset.baseMinutes * 60 * 1000);
-        setBlackTimeMs(preset.baseMinutes * 60 * 1000);
-        handleNewGame();
-    };
-
-    // Save game
-    const handleSaveGame = () => {
-        if (!onSaveGame) return;
-        const resultStr = gameOverInfo.winner
-            ? gameOverInfo.winner === "white"
-                ? "1-0"
-                : gameOverInfo.winner === "black"
-                  ? "0-1"
-                  : "1/2-1/2"
-            : "*";
-
-        const saved: SavedGame = {
-            id: String(Date.now()),
-            date: new Date().toISOString().split("T")[0],
-            pgn: game.pgn() || "(Empty game)",
-            white: "Human Player",
-            black: "RookSac Engine",
-            result: resultStr,
-            fen: game.fen(),
-        };
-        onSaveGame(saved);
-    };
-
-    // Custom square styles for highlights & legal moves
-    const customSquareStyles: Record<string, React.CSSProperties> = {};
-
-    if (lastMove) {
-        customSquareStyles[lastMove.from] = {
-            backgroundColor: "rgba(255, 255, 0, 0.35)",
-        };
-        customSquareStyles[lastMove.to] = {
-            backgroundColor: "rgba(255, 255, 0, 0.45)",
-        };
-    }
-
-    if (selectedSquare) {
-        customSquareStyles[selectedSquare] = {
-            backgroundColor: "rgba(125, 200, 255, 0.55)",
-        };
-    }
-
-    if (settings.showLegalMoves) {
-        for (const sq of legalTargetSquares) {
-            const isOccupied = game.get(sq as Square) !== null;
-            customSquareStyles[sq] = {
-                background: isOccupied
-                    ? "radial-gradient(circle, transparent 75%, rgba(0, 0, 0, 0.3) 80%)"
-                    : "radial-gradient(circle, rgba(0, 0, 0, 0.25) 25%, transparent 30%)",
-                borderRadius: "50%",
-                cursor: "pointer",
-            };
-        }
-    }
+    const engineThinking = game.engine.state === "thinking";
+    const statusText = game.result
+        ? `${resultTitle(game.result, config)}: ${game.result.reason}`
+        : engineThinking
+          ? "RookSac is thinking…"
+          : `${sideName(game.turn)} to move`;
 
     return (
-        <div className="flex flex-col lg:flex-row gap-6 items-start justify-center p-4 max-w-6xl mx-auto select-none">
-            {/* Board & Player Area */}
-            <div className="flex flex-col items-center w-full max-w-[500px]">
-                {/* Opponent (Top) */}
-                <PlayerHeader
-                    name={
-                        orientation === "white"
-                            ? "RookSac Engine"
-                            : "Human Player"
-                    }
-                    isEngine={orientation === "white"}
-                    rating={orientation === "white" ? "2800" : "1500"}
-                    timeMs={orientation === "white" ? blackTimeMs : whiteTimeMs}
-                    isActive={
-                        isClockRunning &&
-                        (orientation === "white"
-                            ? game.turn() === "b"
-                            : game.turn() === "w")
-                    }
-                    capturedPieces={
-                        orientation === "white" ? blackCaptures : whiteCaptures
-                    }
+        <div className="mx-auto flex max-w-6xl flex-col gap-4 p-3 sm:p-4 lg:flex-row lg:items-start lg:justify-center">
+            <div className="mx-auto flex w-full max-w-[min(100%,calc(100vh-10rem),640px)] flex-col">
+                {header(top)}
+                <Board
+                    id="play-board"
+                    label={`Game board, ${sideName(game.turn)} to move`}
+                    fen={shownFen}
+                    orientation={bottom === "w" ? "white" : "black"}
+                    theme={settings.boardTheme}
+                    showCoordinates={settings.showCoordinates}
+                    draggableColor={canInteract ? game.turn : null}
+                    onPieceDrop={(from, to) => canInteract && attempt(from, to)}
+                    onSquareClick={onSquareClick}
+                    highlights={{
+                        lastMove: last ? { from: last.from, to: last.to } : null,
+                        checkSquare: checkedKingSquare(shownBoard),
+                        selected,
+                        targets,
+                    }}
                 />
-
-                {/* The Board */}
-                <div className="my-1.5 w-full flex justify-center">
-                    <Board
-                        fen={fen}
-                        orientation={orientation}
-                        theme={boardTheme}
-                        onPieceDrop={handlePieceDrop}
-                        onSquareClick={handleSquareClick}
-                        customSquareStyles={customSquareStyles}
-                        boardWidth={480}
-                        arePiecesDraggable={
-                            !isEngineThinking && !game.isGameOver()
-                        }
-                    />
+                {header(bottom)}
+                <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+                    <p role="status" aria-live="polite" className="flex items-center gap-2 text-sm text-stone-300">
+                        {engineThinking && <Loader2 size={14} className="animate-spin" aria-hidden="true" />}
+                        {isLive ? statusText : `Viewing move ${shownPly} of ${game.moves.length}`}
+                    </p>
+                    <Button variant="ghost" size="sm" onClick={() => setFlipped((f) => !f)} aria-label="Flip board">
+                        <ArrowUpDown size={14} /> Flip
+                    </Button>
                 </div>
-
-                {/* Player (Bottom) */}
-                <PlayerHeader
-                    name={
-                        orientation === "white"
-                            ? "Human Player"
-                            : "RookSac Engine"
-                    }
-                    isEngine={orientation !== "white"}
-                    rating={orientation === "white" ? "1500" : "2800"}
-                    timeMs={orientation === "white" ? whiteTimeMs : blackTimeMs}
-                    isActive={
-                        isClockRunning &&
-                        (orientation === "white"
-                            ? game.turn() === "w"
-                            : game.turn() === "b")
-                    }
-                    capturedPieces={
-                        orientation === "white" ? whiteCaptures : blackCaptures
-                    }
-                />
-
-                {/* Quick in-game action bar */}
-                <div className="flex items-center justify-between w-full mt-2 px-1 text-xs">
-                    <div className="flex items-center gap-1.5">
-                        <button
-                            type="button"
-                            onClick={() =>
-                                setOrientation((o) =>
-                                    o === "white" ? "black" : "white",
-                                )
-                            }
-                            className="p-1.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-white transition flex items-center gap-1"
-                            title="Flip Board"
-                        >
-                            <ArrowUpDown size={14} />
-                            <span className="hidden sm:inline">Flip</span>
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => setSoundOn((s) => !s)}
-                            className="p-1.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-white transition flex items-center gap-1"
-                            title="Toggle Sound"
-                        >
-                            {soundOn ? (
-                                <Volume2 size={14} />
-                            ) : (
-                                <VolumeX size={14} />
-                            )}
-                        </button>
-                        <select
-                            value={boardTheme}
-                            onChange={(e) =>
-                                setBoardTheme(e.target.value as BoardTheme)
-                            }
-                            className="bg-zinc-800 text-zinc-300 rounded px-2 py-1 text-xs border border-zinc-700 outline-none"
-                        >
-                            <option value="standard">Green Theme</option>
-                            <option value="wood">Wood Theme</option>
-                            <option value="blue">Blue Theme</option>
-                            <option value="dark">Dark Theme</option>
-                        </select>
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={handleOfferDraw}
-                            disabled={game.isGameOver()}
-                            className="text-xs py-1 px-2.5"
-                        >
-                            <Handshake size={14} className="mr-1" />
-                            Draw
-                        </Button>
-                        <Button
-                            variant="danger"
-                            size="sm"
-                            onClick={handleResign}
-                            disabled={game.isGameOver()}
-                            className="text-xs py-1 px-2.5"
-                        >
-                            <Flag size={14} className="mr-1" />
-                            Resign
+                {game.engine.state === "error" && (
+                    <div role="alert" className="mt-2 flex items-center justify-between gap-3 rounded-md border border-red-900 bg-red-950/50 px-3 py-2 text-sm text-red-200">
+                        <span>Engine unavailable: {game.engine.message}</span>
+                        <Button size="sm" onClick={game.retryEngine}>
+                            Retry
                         </Button>
                     </div>
-                </div>
+                )}
             </div>
 
-            {/* Side Control & Move List Panel */}
-            <div className="w-full lg:w-84 flex flex-col gap-4">
-                {/* Move History */}
-                <MoveList moves={history} />
-
-                {/* Collapsible Engine Analysis Panel */}
-                <div className="bg-zinc-900 border border-zinc-800 rounded-lg p-3">
-                    <button
-                        type="button"
-                        onClick={() => setShowAnalysis((prev) => !prev)}
-                        className="w-full flex items-center justify-between text-xs font-semibold text-zinc-400 uppercase tracking-wider hover:text-zinc-200"
-                    >
-                        <span className="flex items-center gap-1.5">
-                            <Cpu size={14} />
-                            Engine Analysis (Optional)
-                        </span>
-                        {showAnalysis ? (
-                            <ChevronUp size={16} />
-                        ) : (
-                            <ChevronDown size={16} />
-                        )}
-                    </button>
-
-                    {showAnalysis && (
-                        <div className="mt-3 pt-3 border-t border-zinc-800 text-xs space-y-2 font-mono">
-                            <div className="flex justify-between">
-                                <span className="text-zinc-400">Status:</span>
-                                <span className="text-zinc-200">
-                                    {isEngineThinking
-                                        ? "Thinking..."
-                                        : game.turn() === "w"
-                                          ? "White to move"
-                                          : "Black to move"}
-                                </span>
-                            </div>
-                            <div className="flex justify-between">
-                                <span className="text-zinc-400">
-                                    Evaluation:
-                                </span>
-                                <span className="text-zinc-200">
-                                    {latestEval?.score_cp !== undefined &&
-                                    latestEval?.score_cp !== null
-                                        ? `${latestEval.score_cp > 0 ? "+" : ""}${(latestEval.score_cp / 100).toFixed(2)}`
-                                        : "—"}
-                                </span>
-                            </div>
-                            <div className="flex justify-between">
-                                <span className="text-zinc-400">
-                                    Depth / Nodes:
-                                </span>
-                                <span className="text-zinc-200">
-                                    {latestEval?.depth
-                                        ? `d${latestEval.depth} / ${latestEval.nodes?.toLocaleString()}n`
-                                        : "—"}
-                                </span>
-                            </div>
-                            <div className="flex justify-between">
-                                <span className="text-zinc-400">
-                                    Best Move:
-                                </span>
-                                <span className="text-green-400 font-bold">
-                                    {latestEval?.best_move || "—"}
-                                </span>
-                            </div>
+            <aside className="flex w-full flex-col gap-3 lg:w-96">
+                {showSetup ? (
+                    <GameSetup value={setup} onChange={setSetup} onStart={start} />
+                ) : (
+                    <>
+                        <div className="flex items-center justify-between text-sm text-stone-400">
+                            <span>
+                                {config.mode === "engine" ? `vs RookSac · level ${config.level}` : "Two players"}
+                                {" · "}
+                                {config.timeControl ? presetLabel(config.timeControl) : "untimed"}
+                            </span>
                         </div>
-                    )}
-                </div>
+                        <MoveList moves={game.moves.map((m) => m.san)} viewPly={shownPly} onViewPly={(p) => setViewPly(p === game.moves.length ? null : p)} />
+                        <MoveInput onSubmit={onTypedMove} disabled={!canInteract} />
+                        <div className="grid grid-cols-2 gap-2">
+                            {!game.result ? (
+                                <>
+                                    <Button variant="danger" onClick={game.resign}>
+                                        <Flag size={15} /> Resign
+                                    </Button>
+                                    {config.mode === "local" ? (
+                                        <Button onClick={game.agreeDraw}>
+                                            <Handshake size={15} /> Agree draw
+                                        </Button>
+                                    ) : (
+                                        <Button onClick={game.takeBack} disabled={!game.canTakeBack} title="Available in untimed games">
+                                            <Undo2 size={15} /> Take back
+                                        </Button>
+                                    )}
+                                </>
+                            ) : (
+                                <>
+                                    <Button onClick={saveGame} disabled={savedResult === game.result}>
+                                        Save game
+                                    </Button>
+                                    <Button onClick={copyPgn}>Copy PGN</Button>
+                                </>
+                            )}
+                            <Button variant="primary" className="col-span-2" onClick={() => setShowSetup(true)}>
+                                <RotateCcw size={15} /> New game
+                            </Button>
+                        </div>
+                        {notice && (
+                            <p role="status" className="text-sm text-stone-400">
+                                {notice}
+                            </p>
+                        )}
+                    </>
+                )}
+            </aside>
 
-                {/* Time Control Picker */}
-                <div className="bg-zinc-900 border border-zinc-800 rounded-lg p-3">
-                    <TimeControlPicker
-                        selectedId={timePreset.id}
-                        onSelect={handleSelectTimeControl}
-                        disabled={isClockRunning && history.length > 0}
-                    />
-                </div>
-
-                {/* Game Actions */}
-                <div className="flex flex-col gap-2">
-                    <Button
-                        variant="primary"
-                        size="md"
-                        onClick={handleNewGame}
-                        className="w-full justify-center"
-                    >
-                        <RotateCcw size={16} className="mr-2" />
-                        New Game
-                    </Button>
-                    <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={handleSaveGame}
-                        className="w-full justify-center"
-                    >
-                        Save PGN
-                    </Button>
-                </div>
-            </div>
-
-            {/* Pawn Promotion Modal */}
             <PromotionDialog
-                isOpen={showPromotion}
-                color={game.turn()}
-                onSelect={handlePromotionSelect}
-                onCancel={() => {
-                    setShowPromotion(false);
-                    setPendingMove(null);
+                isOpen={pendingPromotion !== null}
+                color={game.turn}
+                onSelect={(piece) => {
+                    if (pendingPromotion) attempt(pendingPromotion.from, pendingPromotion.to, piece);
+                    setPendingPromotion(null);
                 }}
+                onCancel={() => setPendingPromotion(null)}
             />
-
-            {/* Game Over Modal */}
             <GameOverModal
-                isOpen={gameOverInfo.isOpen}
-                winner={gameOverInfo.winner}
-                reason={gameOverInfo.reason}
-                onNewGame={handleNewGame}
-                onReview={() =>
-                    setGameOverInfo((prev) => ({ ...prev, isOpen: false }))
-                }
+                isOpen={game.result !== null && dismissedResult !== game.result}
+                title={game.result ? resultTitle(game.result, config) : ""}
+                reason={game.result?.reason ?? ""}
+                onNewGame={() => {
+                    setDismissedResult(game.result);
+                    setShowSetup(true);
+                }}
+                onClose={() => setDismissedResult(game.result)}
             />
         </div>
     );

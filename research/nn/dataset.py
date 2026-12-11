@@ -9,15 +9,122 @@ Supports:
 """
 
 import gzip
-import io
 import json
 import os
-from typing import Dict, List, Optional, Tuple, Union
-import numpy as np
+import random
+from typing import Dict, Iterator, List, Optional, Tuple
+
 import torch
-from torch.utils.data import Dataset
+from torch.utils.data import Dataset, IterableDataset, get_worker_info
 
 from research.nn.features import fen_to_tensor, encode_move
+
+
+def encode_sample(item: Dict) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Turns one position record into (input planes, policy target index, value target).
+
+    The value target is the final game score from White's perspective mapped to [-1, 1]
+    (White win 1, draw 0, Black win -1), matching the network's value head and the C++ side.
+    """
+    x = fen_to_tensor(item["fen"])
+    move = item["move"]
+    if isinstance(move, str):
+        from_sq, to_sq = move[0:2], move[2:4]
+        promo = move[4].lower() if len(move) > 4 else None
+    elif len(move) == 2:
+        from_sq, to_sq = move
+        promo = None
+    else:
+        from_sq, to_sq, promo = move
+    move_idx = encode_move(from_sq, to_sq, promo)
+    val_target = (float(item["result"]) - 0.5) * 2.0
+    return (
+        torch.from_numpy(x).float(),
+        torch.tensor(move_idx, dtype=torch.long),
+        torch.tensor([val_target], dtype=torch.float32),
+    )
+
+
+def iter_shard_records(path: str) -> Iterator[Dict]:
+    open_fn = gzip.open if path.endswith(".gz") else open
+    with open_fn(path, "rt", encoding="utf-8") as f:
+        for line_idx, line in enumerate(f):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                yield json.loads(line)
+            except json.JSONDecodeError as err:
+                raise ValueError(f"Corrupted JSON in shard {path} line {line_idx}: {err}") from err
+
+
+def manifest_shard_paths(manifest_path: str, split: str) -> Tuple[List[str], int]:
+    """Returns the shard paths and position count of one split in a dataset manifest."""
+    with open(manifest_path, "r", encoding="utf-8") as f:
+        manifest = json.load(f)
+    splits = manifest.get("splits", {})
+    if split not in splits:
+        raise ValueError(f"Split '{split}' not found in manifest. Available: {list(splits.keys())}")
+    base_dir = os.path.dirname(manifest_path)
+    paths = []
+    for name in splits[split].get("shards", []):
+        for candidate in (os.path.join(base_dir, "shards", name), os.path.join(base_dir, name)):
+            if os.path.exists(candidate):
+                paths.append(candidate)
+                break
+        else:
+            raise FileNotFoundError(f"Shard file not found next to manifest: {name}")
+    return paths, int(splits[split].get("position_count", 0))
+
+
+class StreamingShardDataset(IterableDataset):
+    """Streams position records from shards without holding the split in memory.
+
+    Shard order is reshuffled every epoch and records pass through a fixed-size shuffle
+    buffer, so memory stays bounded by `shuffle_buffer` records. With several DataLoader
+    workers each worker reads a disjoint subset of shards.
+    """
+
+    def __init__(self, shard_paths: List[str], length: int, shuffle_buffer: int = 0, seed: int = 0):
+        self.shard_paths = list(shard_paths)
+        self.length = length
+        self.shuffle_buffer = shuffle_buffer
+        self.seed = seed
+        self.epoch = 0
+
+    @classmethod
+    def from_manifest(cls, manifest_path: str, split: str, shuffle_buffer: int = 0, seed: int = 0):
+        paths, count = manifest_shard_paths(manifest_path, split)
+        return cls(paths, count, shuffle_buffer, seed)
+
+    def set_epoch(self, epoch: int) -> None:
+        self.epoch = epoch
+
+    def __len__(self) -> int:
+        return self.length
+
+    def __iter__(self):
+        info = get_worker_info()
+        worker_id, num_workers = (info.id, info.num_workers) if info is not None else (0, 1)
+        rng = random.Random(f"{self.seed}:{self.epoch}:{worker_id}")
+        shards = self.shard_paths[worker_id::num_workers]
+        if self.shuffle_buffer > 0:
+            rng.shuffle(shards)
+        buffer: List[Dict] = []
+        for path in shards:
+            for record in iter_shard_records(path):
+                if self.shuffle_buffer <= 0:
+                    yield encode_sample(record)
+                    continue
+                if len(buffer) < self.shuffle_buffer:
+                    buffer.append(record)
+                    continue
+                idx = rng.randrange(len(buffer))
+                yield encode_sample(buffer[idx])
+                buffer[idx] = record
+        rng.shuffle(buffer)
+        for record in buffer:
+            yield encode_sample(record)
 
 
 class ShardedChessDataset(Dataset):
@@ -120,30 +227,7 @@ class ShardedChessDataset(Dataset):
         if idx < 0 or idx >= len(self.samples):
             raise IndexError(f"Index {idx} out of range [0, {len(self.samples)})")
 
-        item = self.samples[idx]
-        x = fen_to_tensor(item["fen"])
-        move = item["move"]
-
-        if isinstance(move, str):
-            from_sq = move[0:2]
-            to_sq = move[2:4]
-            promo = move[4].lower() if len(move) > 4 else None
-        elif len(move) == 2:
-            from_sq, to_sq = move
-            promo = None
-        else:
-            from_sq, to_sq, promo = move
-
-        move_idx = encode_move(from_sq, to_sq, promo)
-        # Value target: 1.0 (White win) -> 1.0, 0.5 (Draw) -> 0.0, 0.0 (Black win) -> -1.0
-        # From White's perspective, matching model architecture and C++ value calibration
-        val_target = (float(item["result"]) - 0.5) * 2.0
-
-        return (
-            torch.from_numpy(x).float(),
-            torch.tensor(move_idx, dtype=torch.long),
-            torch.tensor([val_target], dtype=torch.float32),
-        )
+        return encode_sample(self.samples[idx])
 
 
 # Backward-compatibility alias
