@@ -1,87 +1,46 @@
-# ML and Neural Network Pipeline
+# Machine learning
 
-RookSac includes a PyTorch-based supervised policy-value training pipeline located in `research/nn/` and a native zero-overhead C++ forward-pass inference engine in `engine/src/neural_evaluator.cpp`.
+RookSac can evaluate positions with a neural network as well as with its hand-written evaluation. The network is trained in PyTorch (`research/nn/`) on real Lichess games, exported to a `.rks` file, and run by plain C++ code inside the engine (`engine/src/neural_evaluator.cpp`). Python is never used while the engine plays.
 
----
+This page explains what the network sees, how it is built and trained, what results it got, and how to use it.
 
-## 1. Feature Representation & Tensor Schema
+## 1. What the network sees
 
-Both Python (`research/nn/features.py`) and C++ (`rooksac::neural::encodePosition`) encode positions into an identical **$18 \times 8 \times 8$ float32 tensor** (1,152 floats total in C-major planar order: `channel * 64 + rank * 8 + file`).
+Both Python (`research/nn/features.py`) and C++ (`rooksac::neural::encodePosition`) turn a position into the same input: **18 planes of 8×8 numbers** (1,152 floats, stored plane by plane, then rank by rank, then file by file).
 
-### Plane Definitions
+| Planes | Meaning |
+| --- | --- |
+| 0–5 | White pawns, knights, bishops, rooks, queens, king: 1 on each square that holds that piece |
+| 6–11 | The same six planes for Black |
+| 12 | Side to move: the whole plane is 1 if White is to move, 0 if Black is |
+| 13–16 | Castling rights: White kingside, White queenside, Black kingside, Black queenside; each plane is all 1 if the right exists |
+| 17 | En passant: 1 on every square of the en-passant file, if there is one |
 
-| Plane | Name / Description | Values |
-| :--- | :--- | :--- |
-| **0** | White Pawns | $1.0$ on squares occupied by White Pawns, else $0.0$ |
-| **1** | White Knights | $1.0$ on squares occupied by White Knights, else $0.0$ |
-| **2** | White Bishops | $1.0$ on squares occupied by White Bishops, else $0.0$ |
-| **3** | White Rooks | $1.0$ on squares occupied by White Rooks, else $0.0$ |
-| **4** | White Queens | $1.0$ on squares occupied by White Queens, else $0.0$ |
-| **5** | White King | $1.0$ on the square occupied by White King, else $0.0$ |
-| **6** | Black Pawns | $1.0$ on squares occupied by Black Pawns, else $0.0$ |
-| **7** | Black Knights | $1.0$ on squares occupied by Black Knights, else $0.0$ |
-| **8** | Black Bishops | $1.0$ on squares occupied by Black Bishops, else $0.0$ |
-| **9** | Black Rooks | $1.0$ on squares occupied by Black Rooks, else $0.0$ |
-| **10** | Black Queens | $1.0$ on squares occupied by Black Queens, else $0.0$ |
-| **11** | Black King | $1.0$ on the square occupied by Black King, else $0.0$ |
-| **12** | Side to Move | Entire $8 \times 8$ plane is $1.0$ if White to move; $0.0$ if Black to move |
-| **13** | White Kingside Castling | Entire $8 \times 8$ plane is $1.0$ if White has K-side castling rights, else $0.0$ |
-| **14** | White Queenside Castling | Entire $8 \times 8$ plane is $1.0$ if White has Q-side castling rights, else $0.0$ |
-| **15** | Black Kingside Castling | Entire $8 \times 8$ plane is $1.0$ if Black has k-side castling rights, else $0.0$ |
-| **16** | Black Queenside Castling | Entire $8 \times 8$ plane is $1.0$ if Black has q-side castling rights, else $0.0$ |
-| **17** | En-Passant Target File | $1.0$ on all 8 ranks along the file of the en-passant square, else $0.0$ |
+Rank 1 is row 0 and file a is column 0, so a1 is square 0 and h8 is square 63, as in the engine.
 
-### Spatial Orientation
-- **Rank (dimension 1)**: Ranks 1 to 8 map to row indices 0 through 7 ($0 = \text{Rank 1}, 7 = \text{Rank 8}$).
-- **File (dimension 2)**: Files a to h map to column indices 0 through 7 ($0 = \text{a}, 7 = \text{h}$).
-- **Square index**: $\text{sq} = \text{rank} \times 8 + \text{file}$ (e.g., $a1 = 0, h1 = 7, a8 = 56, h8 = 63$).
+## 2. The moves the network can name
 
----
+The policy output has **4,240 entries**, one per possible move (vocabulary version 2.0.0):
 
-## 2. Action Vocabulary & Encoding Specification
+- **0–4095:** every from-square × to-square pair (`from × 64 + to`). Queen promotions use this plain from/to index.
+- **4096–4167:** White underpromotions (to a knight, bishop or rook) from the 7th to the 8th rank: 8 files × 3 pieces × 3 directions (capture left, straight, capture right).
+- **4168–4239:** the same 72 underpromotions for Black, from the 2nd to the 1st rank.
 
-**Vocabulary Version**: `2.0.0`  
-**Total Actions**: `4240`
+Both encoders reject anything that cannot be a real move: squares like `e9`, promotion pieces other than q, r, b or n, underpromotions from the wrong rank, and out-of-range indices.
 
-To ensure unambiguous policy targets during training and exact move ranking during C++ tree search, standard moves and underpromotions have distinct labels:
+## 3. The network and its training target
 
-1. **Standard Moves and Queen Promotions (Indices $0 \dots 4095$)**:
-   - Encoded as $\text{action} = \text{from\_idx} \times 64 + \text{to\_idx}$.
-   - Queen promotions use this standard geometric transition index (since queen promotion is the default and most frequent move).
-2. **White Underpromotions (Indices $4096 \dots 4167$, 72 slots)**:
-   - Covers pawn moves from Rank 7 (index 6) to Rank 8 (index 7).
-   - $\text{action} = 4096 + \text{from\_file} \times 9 + \text{piece\_idx} \times 3 + \text{dir\_idx}$.
-   - $\text{from\_file} \in [0, 7]$ (Files a..h).
-   - $\text{piece\_idx} \in \{0: \text{Knight}, 1: \text{Bishop}, 2: \text{Rook}\}$.
-   - $\text{dir\_idx} \in \{0: \text{left capture } (-1), 1: \text{straight advance } (0), 2: \text{right capture } (+1)\}$.
-3. **Black Underpromotions (Indices $4168 \dots 4239$, 72 slots)**:
-   - Covers pawn moves from Rank 2 (index 1) to Rank 1 (index 0).
-   - $\text{action} = 4168 + \text{from\_file} \times 9 + \text{piece\_idx} \times 3 + \text{dir\_idx}$.
+`PolicyValueNet` (`research/nn/model.py`) is a small residual network:
 
-### Error Handling & Strict Rejection
-Both Python and C++ encoders:
-- Strictly reject invalid algebraic squares (e.g. `e9`, `i4`).
-- Strictly reject illegal promotion piece characters or types (anything other than `q`, `r`, `b`, `n`).
-- Strictly reject underpromotion requests on non-promotion ranks or impossible file jumps ($|\Delta\text{file}| > 1$).
-- Reject invalid action indices during decoding.
+- **Trunk:** a 3×3 convolution from 18 to *C* channels, then *B* residual blocks (two 3×3 convolutions each), all with batch normalisation and ReLU. The trained models use **B = 4 blocks and C = 32 channels** (`research/configs/lichess.toml`).
+- **Policy head:** a 1×1 convolution to 16 channels, then a linear layer to the 4,240 move scores. This layer holds most of the 4.4 million parameters.
+- **Value head:** a 1×1 convolution to 4 channels, a 64-unit hidden layer, and a tanh output between −1 and +1.
 
----
+**Training target:** for each position, the move the human actually played (policy) and the final result of the game from White's point of view (value: +1 White won, 0 draw, −1 Black won). The loss is the policy cross-entropy plus `value_weight` × the value's mean squared error (`value_weight = 1.0`).
 
-## 3. Architecture & Neural Pipeline
+**From value to centipawns:** the engine searches in centipawns, so it converts the value from the side to move's point of view with `cp = 400 × log10((1 + v) / (1 − v))`. For example, v = 0.5 becomes about +191 cp, and v = −0.5 becomes about −191 cp.
 
-- **Dual-Headed ResNet (`PolicyValueNet`)**:
-  - Backbone: initial $3 \times 3$ convolution to $N$ filters (default 64) with BatchNorm and ReLU, followed by residual blocks.
-  - Policy Head: $1 \times 1$ conv (16 filters), BatchNorm, ReLU, and linear projection to **4,240 policy logits**.
-  - Value Head: $1 \times 1$ conv (4 filters), BatchNorm, ReLU, linear layers with tanh activation yielding $v \in [-1, 1]$.
-- **Training Loss**:
-  $$\mathcal{L} = \mathcal{L}_{\text{CE}}(\mathbf{p}, \mathbf{\pi}) + c \cdot \mathcal{L}_{\text{MSE}}(v, z)$$
-- **Value Calibration**:
-  Converts $v \in [-1, 1]$ into integer centipawns:
-  $$\text{cp} = -\frac{400}{K} \log_{10}\left(\frac{1 - v}{1 + v}\right)$$
-
----
-
-## 4. Training Pipeline (one command)
+## 4. Training pipeline (one command)
 
 `research/pipeline.py` takes Lichess `.pgn.zst` archives to an exported, natively verified `.rks` model:
 
@@ -196,7 +155,7 @@ position startpos
 go depth 10
 ```
 
-## 5. Using a Model in the Engine
+## 5. Using a model in the engine
 
 The engine never needs a model: `Classical` is the default and works on every build, including Docker images without a model file.
 
@@ -234,7 +193,7 @@ The loader rejects a file that fails any of these checks:
 
 Any load attempt first unloads the current model, so a failed reload leaves no model loaded rather than stale weights. The model is loaded once and shared by the search.
 
-### Measured cost and strength (4x32 model from section 4, Windows, MinGW `-O3`, one thread, 3 s per position)
+### Measured cost and strength of the first model (Windows, MinGW `-O3`, one thread, 3 s per position)
 | Mode | Start position | Middlegame (Queen's Gambit) |
 |---|---|---|
 | Classical | depth 12, ~850k NPS | depth 10, ~710k NPS |

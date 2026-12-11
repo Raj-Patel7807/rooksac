@@ -8,8 +8,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Product upgrade on `feat/endgame`. The findings that drove it are in
+Product upgrade (merged in #3). The findings that drove it are in
 [docs/PRODUCT_AUDIT.md](docs/PRODUCT_AUDIT.md).
+
+### Documentation
+
+- Rewritten README with screenshots, architecture and request-flow diagrams, depth-8 benchmarks,
+  evaluation-mode speeds, model metrics and match results. PRD, ENGINE, ML, DEVELOPMENT and
+  CONTRIBUTING brought up to date; a low-depth evaluation swing is recorded as a known issue.
 
 ### Engine
 

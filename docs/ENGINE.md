@@ -117,6 +117,10 @@ Options:
 - `UsePolicy`
 - `NeuralWeight`
 
+Besides the standard `info` lines, the engine prints two `info string` lines that the backend relies on:
+- `info string model error: <reason>` when a model cannot be loaded (missing file, bad magic, truncated, NaN weights, checksum mismatch). The path itself only goes to stderr.
+- `info string evalstats mode <Classical|Neural|Hybrid> value_evals N policy_evals M` before every `bestmove`. It names the mode really used (Classical whenever no model is loaded) and how many network forward passes the search ran.
+
 Stdout carries only protocol output; diagnostics go to stderr. Pondering is not supported. The engine identifies itself as `RookSac 0.1.0`.
 
 ## Testing
@@ -167,7 +171,21 @@ The report includes nodes, time, NPS, best move and score. Compare node counts b
 | After pruning and SEE | 39,079 | [bench_depth4_after_pruning.json](benchmarks/bench_depth4_after_pruning.json) |
 | v1.0.0-rc.1 (with check extension) | 40,238 | UCI `bench` |
 
-Release NPS on the development laptop (Windows 11, GCC 14.2) ranges from about 470k to 850k, depending on load.
+Depth 8 on the development laptop (Intel Core i5-12450H, Windows 11, GCC 14.2 `-O3`, one thread, 2026-12-11):
+
+| Position | Nodes | Time | NPS | Best move |
+| --- | ---: | ---: | ---: | --- |
+| Startpos | 137,761 | 124 ms | 1,110,975 | g1f3 |
+| Kiwipete | 1,231,623 | 1,921 ms | 641,136 | e2a6 |
+| Tactical-Midgame | 177,218 | 246 ms | 720,398 | d1d3 |
+| Rook-Endgame | 46,790 | 39 ms | 1,199,743 | b4f4 |
+| Queen-Endgame | 162,091 | 67 ms | 2,419,268 | b2e5 |
+| Knight-Pawn | 1 | 1 ms | — | e7e6 |
+| Passed-Pawns | 4,652 | 2 ms | 2,326,000 | e3e2 |
+| Kingside-Attack | 653,877 | 815 ms | 802,303 | c3d5 |
+| **Total** | **2,414,013** | **3,215 ms** | **750,859** | |
+
+The "Knight-Pawn" position (`8/4k3/8/5N2/8/8/4K3/8 b`) is king and knight against king, which the search recognises as a draw by insufficient material at the root, so it takes one node. Release NPS on this laptop ranges from about 470k to 1.1M depending on the position and the machine's load; the speed of each evaluation mode is in [ML.md](ML.md#engine-speed-by-mode).
 
 ## Strength measurement
 
@@ -192,6 +210,7 @@ The older `rooksac_match_harness` plays the built-in agents (random, greedy, neg
 
 ## Known issues
 
+- **Low-depth misjudgement with a large odd/even swing:** after `1.e4 Nc6 2.Nf3`, a depth-4 search plays `2...g5`, although `3.Nxg5` simply wins a pawn. With White to move after `2...g5`, depths 1–3 prefer `3.Nc3`. After `3.Nxg5`, the scores for Black at depths 1–4 are +152, +12, +74 and −35. Deeper searches (depth 5 and up) choose normal moves. The cause has not been found yet: the evaluation looks colour-symmetric, so quiescence and the side-to-move conversion are the next things to check. It mostly affects the low app levels (depths 1–4).
 - **Odd/even score swing:** the start-position score alternates with depth (92 cp at depth 7, 0 at depth 8). A tempo bonus reduced the swing only slightly and lost M-005, so it was not kept.
 - **Single-threaded search:** no pondering, opening book or tablebases.
 - **No tuning loop:** `tuning.cpp` has the evaluation MSE, parameter JSON and an SPRT helper, but no optimiser loop; the default weights were not produced by tuning.

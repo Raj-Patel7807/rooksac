@@ -100,12 +100,15 @@ Pages have their own addresses (`/play`, `/analysis`, `/learn`, …); the dev se
 | Frontend | `npm run lint && npx tsc -b && npm test && npm run build` | in `app/frontend` |
 | End-to-end | `ENGINE_BINARY_PATH=$PWD/../../build/rooksac npm run e2e` | in `app/frontend`; starts the backend on :8765 and Vite on :3100; run `npx playwright install --only-shell chromium` once first |
 
-The end-to-end suite covers:
+The end-to-end suite (9 tests) covers:
 - an engine game on the real board, resigned and saved
 - a two-player checkmate using board and keyboard input
 - promotion
 - live analysis finding a mate in one
-- the offline banner
+- every page reachable by its address, a solved Learn exercise, and the 404 page
+- settings and the theme surviving a reload
+- Neural and Hybrid disabled when the server has no model
+- the offline banner (phone layout)
 - the board fitting a phone screen
 
 CI (`.github/workflows/ci.yml`) runs on Ubuntu:
@@ -200,7 +203,7 @@ Compose also reads `ENGINE_EVAL_MODE`, `ENGINE_USE_POLICY` and `ENGINE_NEURAL_WE
 5. Record `bench` nodes and a match against the previous release.
 6. Scan for secrets, absolute paths and large files. Run `npm audit` and `pip-audit` on `uv export --no-dev`, then check `NOTICE`.
 7. Build both images, run them, and check they are healthy as non-root users: once Classical-only, once with a model mounted (`/health` reports `model_ready: true`, and a Neural request reports `value_evals > 0`).
-8. Update the README, CHANGELOG and docs. Create a local annotated tag only.
+8. Update the README, CHANGELOG and docs, and re-take the screenshots in `docs/images/` if the interface changed. Create a local annotated tag only.
 
 **Product upgrade (`feat/endgame`, 2026-12-11, Windows 11, GCC 14.2):**
 - C++: Release 15/15.

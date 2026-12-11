@@ -29,7 +29,7 @@ Read the [README](README.md), [ARCHITECTURE](docs/ARCHITECTURE.md) and [DEVELOPM
 
 - Type hints on non-trivial public functions. Explicit inputs and outputs, and seeded randomness.
 - Fail clearly on bad input; never swallow exceptions.
-- Frontend: strict TypeScript, no state library. Keep components focused and handle loading, error and empty states.
+- Frontend: strict TypeScript with 4-space indentation, no state library. Use the design tokens in `src/index.css` (`bg-surface`, `text-muted`, `accent` and so on) rather than raw colours, so both themes keep working. Keep components focused and handle loading, error and empty states.
 
 ## Commits and pull requests
 
