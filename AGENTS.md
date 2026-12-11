@@ -2,7 +2,7 @@
 
 ## Source of truth
 
-1. Read the root [README](README.md) and relevant material in [docs](docs/README.md) before changing anything.
+1. Read the root [README](README.md) and the relevant documents in [docs](docs/) before changing anything.
 2. Inspect the current implementation, tests, build configuration, and Git diff before proposing modifications.
 3. The implementation, tests, and actual configuration define current behavior. Documentation must describe reality, not replace it.
 
@@ -10,7 +10,7 @@
 
 - Work only within the requested scope; do not implement unrelated features.
 - Follow the documented architecture and do not silently change it.
-- Record significant architectural changes in the [decision register](docs/decisions/README.md).
+- Record significant architectural changes in [DECISIONS.md](docs/DECISIONS.md).
 - Do not invent functionality or state that a planned feature exists.
 - Keep C++ search and real-time move selection independent of Python.
 

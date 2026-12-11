@@ -1,6 +1,6 @@
 /**
  * Client for the backend's live-analysis WebSocket (protocol version 1, see
- * docs/backend/README.md). One job runs at a time per connection:
+ * docs/ARCHITECTURE.md). One job runs at a time per connection:
  * - A new request replaces the previous one; the server is told to cancel it.
  * - Results are matched by request id, so late results for replaced requests are dropped.
  * - After a dropped connection the client reconnects with backoff and re-sends the

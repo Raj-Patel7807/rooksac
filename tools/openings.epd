@@ -1,6 +1,6 @@
 # RookSac fixed opening suite — 20 diverse positions
 # Format: FEN | id | theme
-# SHA-256 of this file is recorded in docs/match_config.md for reproducibility.
+# Default opening suite of tools/run_match.py; see docs/ENGINE.md.
 #
 # Sources: all positions are well-known theoretical openings in the public domain.
 # No engine-generated or copyrighted content.
