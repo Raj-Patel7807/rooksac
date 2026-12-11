@@ -1,71 +1,69 @@
 import React from "react";
 import { Chessboard } from "react-chessboard";
 import type { PieceDropHandlerArgs } from "react-chessboard";
-
-export type BoardTheme = "standard" | "wood" | "dark" | "blue";
+import type { BoardTheme } from "../../api/types";
+import { squareStyles } from "./squareStyles";
+import type { BoardHighlights } from "./squareStyles";
 
 export interface BoardProps {
+    /** Unique per page: react-chessboard finds squares by element id, so two boards must not share one. */
+    id: string;
     fen: string;
     orientation?: "white" | "black";
-    onPieceDrop?: (
-        sourceSquare: string,
-        targetSquare: string,
-        piece: string,
-    ) => boolean;
-    onSquareClick?: (square: string) => void;
-    customSquareStyles?: Record<string, React.CSSProperties>;
-    boardWidth?: number;
-    arePiecesDraggable?: boolean;
     theme?: BoardTheme;
+    showCoordinates?: boolean;
+    /** Colour whose pieces may be dragged, or null to disable dragging. */
+    draggableColor?: "w" | "b" | null;
+    onPieceDrop?: (from: string, to: string) => boolean;
+    onSquareClick?: (square: string) => void;
+    highlights?: BoardHighlights;
+    /** Arrow for a suggested move, e.g. the engine's best move in analysis. */
+    arrow?: { from: string; to: string } | null;
+    label: string;
 }
 
-const themeColors: Record<BoardTheme, { light: string; dark: string }> = {
-    standard: { light: "#ebecd0", dark: "#739552" }, // Chess.com style green/buff
-    wood: { light: "#e4c49f", dark: "#a97a44" },
-    dark: { light: "#8c8c8c", dark: "#404040" },
-    blue: { light: "#dee3e6", dark: "#8ca2ad" },
+const THEMES: Record<BoardTheme, { light: string; dark: string }> = {
+    green: { light: "#e9edcc", dark: "#6f8f4e" },
+    wood: { light: "#ecd3ad", dark: "#a77b4f" },
+    slate: { light: "#dfe4ea", dark: "#7d8fa3" },
 };
 
+/** Responsive chessboard: it fills its container's width and stays square. */
 export const Board: React.FC<BoardProps> = ({
+    id,
     fen,
     orientation = "white",
+    theme = "green",
+    showCoordinates = true,
+    draggableColor = null,
     onPieceDrop,
     onSquareClick,
-    customSquareStyles = {},
-    boardWidth = 480,
-    arePiecesDraggable = true,
-    theme = "standard",
+    highlights = {},
+    arrow = null,
+    label,
 }) => {
-    const handlePieceDrop = ({
-        piece,
-        sourceSquare,
-        targetSquare,
-    }: PieceDropHandlerArgs): boolean => {
-        if (!targetSquare || !onPieceDrop) return false;
-        return onPieceDrop(sourceSquare, targetSquare, piece.pieceType);
-    };
-
-    const colors = themeColors[theme] || themeColors.standard;
+    const colors = THEMES[theme] ?? THEMES.green;
+    const handleDrop = ({ sourceSquare, targetSquare }: PieceDropHandlerArgs): boolean =>
+        Boolean(targetSquare && onPieceDrop?.(sourceSquare, targetSquare));
 
     return (
-        <div
-            className="chess-board-wrapper shadow-2xl rounded-lg overflow-hidden flex justify-center items-center bg-zinc-900 border border-zinc-800 transition-all select-none"
-            style={{ width: boardWidth, height: boardWidth, maxWidth: "100%" }}
-            aria-label="Chessboard"
-        >
+        <div className="w-full aspect-square rounded-md overflow-hidden shadow-lg" role="group" aria-label={label}>
             <Chessboard
                 options={{
+                    id,
                     position: fen,
                     boardOrientation: orientation,
-                    allowDragging: arePiecesDraggable,
-                    onPieceDrop: handlePieceDrop,
-                    onSquareClick: onSquareClick
-                        ? ({ square }) => onSquareClick(square)
-                        : undefined,
-                    squareStyles: customSquareStyles,
+                    showNotation: showCoordinates,
+                    allowDragging: draggableColor !== null,
+                    canDragPiece: ({ piece }) => draggableColor !== null && piece.pieceType[0] === draggableColor,
+                    onPieceDrop: handleDrop,
+                    onSquareClick: onSquareClick ? ({ square }) => onSquareClick(square) : undefined,
+                    squareStyles: squareStyles(highlights),
                     darkSquareStyle: { backgroundColor: colors.dark },
                     lightSquareStyle: { backgroundColor: colors.light },
-                    animationDurationInMs: 200,
+                    arrows: arrow ? [{ startSquare: arrow.from, endSquare: arrow.to, color: "rgba(56, 132, 255, 0.8)" }] : [],
+                    allowDrawingArrows: false,
+                    animationDurationInMs: 150,
                 }}
             />
         </div>

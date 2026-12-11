@@ -1,26 +1,24 @@
 import React from "react";
 
-export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
+export interface CardProps extends React.HTMLAttributes<HTMLElement> {
     title?: string;
 }
 
-export const Card: React.FC<CardProps> = ({
-    title,
-    children,
-    className = "",
-    ...props
-}) => {
+/** Panel surface used across screens; renders a labelled section when titled. */
+export const Card: React.FC<CardProps> = ({ title, children, className = "", ...props }) => {
+    const headingId = title ? `card-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}` : undefined;
     return (
-        <div
-            className={`bg-zinc-900 border border-zinc-800 rounded-lg p-4 shadow-sm text-zinc-100 ${className}`}
+        <section
+            aria-labelledby={headingId}
+            className={`rounded-lg border border-stone-800 bg-stone-900 p-4 ${className}`}
             {...props}
         >
             {title && (
-                <h3 className="text-md font-semibold mb-3 border-b border-zinc-800 pb-2">
+                <h2 id={headingId} className="mb-3 text-xs font-semibold uppercase tracking-wider text-stone-400">
                     {title}
-                </h3>
+                </h2>
             )}
             {children}
-        </div>
+        </section>
     );
 };

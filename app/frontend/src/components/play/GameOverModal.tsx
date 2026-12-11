@@ -1,73 +1,46 @@
-import React from "react";
-import { Trophy, Award, RotateCcw } from "lucide-react";
+import React, { useEffect, useRef } from "react";
 import { Button } from "../ui/Button";
 
 export interface GameOverModalProps {
     isOpen: boolean;
-    winner: "white" | "black" | "draw" | null;
+    title: string;
     reason: string;
     onNewGame: () => void;
-    onReview: () => void;
+    onClose: () => void;
 }
 
-export const GameOverModal: React.FC<GameOverModalProps> = ({
-    isOpen,
-    winner,
-    reason,
-    onNewGame,
-    onReview,
-}) => {
+/** Result dialog. Focus moves into it on open; Escape closes it so the game can be reviewed. */
+export const GameOverModal: React.FC<GameOverModalProps> = ({ isOpen, title, reason, onNewGame, onClose }) => {
+    const firstButton = useRef<HTMLButtonElement | null>(null);
+    useEffect(() => {
+        if (isOpen) firstButton.current?.focus();
+    }, [isOpen]);
     if (!isOpen) return null;
-
-    const title =
-        winner === "draw"
-            ? "Game Drawn"
-            : `${winner === "white" ? "White" : "Black"} Won!`;
 
     return (
         <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Game Over"
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 animate-in fade-in duration-200"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+            onKeyDown={(e) => e.key === "Escape" && onClose()}
         >
-            <div className="bg-zinc-900 border border-zinc-700 rounded-xl p-6 max-w-sm w-full shadow-2xl text-center flex flex-col items-center">
-                <div
-                    className={`w-14 h-14 rounded-full flex items-center justify-center mb-3 ${
-                        winner === "draw"
-                            ? "bg-zinc-800 text-zinc-300"
-                            : "bg-amber-500/20 text-amber-400 border border-amber-500/30"
-                    }`}
-                >
-                    {winner === "draw" ? (
-                        <Award size={32} />
-                    ) : (
-                        <Trophy size={32} />
-                    )}
-                </div>
-
-                <h2 className="text-xl font-bold text-white mb-1">{title}</h2>
-                <p className="text-xs text-zinc-400 mb-6 capitalize">
+            <div
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="game-over-title"
+                aria-describedby="game-over-reason"
+                className="w-full max-w-xs rounded-lg border border-stone-700 bg-stone-900 p-6 text-center shadow-2xl"
+            >
+                <h2 id="game-over-title" className="text-xl font-semibold text-stone-50">
+                    {title}
+                </h2>
+                <p id="game-over-reason" className="mt-1 text-sm text-stone-400">
                     {reason}
                 </p>
-
-                <div className="flex flex-col gap-2.5 w-full">
-                    <Button
-                        variant="primary"
-                        size="md"
-                        onClick={onNewGame}
-                        className="w-full justify-center"
-                    >
-                        <RotateCcw size={16} className="mr-1.5" />
-                        Play Again
+                <div className="mt-6 flex flex-col gap-2">
+                    <Button ref={firstButton} variant="primary" onClick={onNewGame}>
+                        New game
                     </Button>
-                    <Button
-                        variant="outline"
-                        size="md"
-                        onClick={onReview}
-                        className="w-full justify-center"
-                    >
-                        Review Game
+                    <Button variant="secondary" onClick={onClose}>
+                        Review game
                     </Button>
                 </div>
             </div>
