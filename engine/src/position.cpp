@@ -6,6 +6,7 @@
 #include <sstream>
 #include <vector>
 
+#include "rooksac/attacks.hpp"
 #include "rooksac/zobrist.hpp"
 
 namespace rooksac {
@@ -47,6 +48,74 @@ namespace {
         case Piece::None: return ' ';
     }
     return ' ';
+}
+
+[[nodiscard]] bool isKingAttacked(const Position& pos, Color kingColor) noexcept {
+    const Color enemy = opposite(kingColor);
+    return attacks::isSquareAttacked(
+        leastSignificantSquare(pos.pieces(kingColor, PieceType::King)),
+        enemy,
+        pos.totalOccupancy(),
+        pos.pieces(enemy, PieceType::Pawn),
+        pos.pieces(enemy, PieceType::Knight),
+        pos.pieces(enemy, PieceType::Bishop),
+        pos.pieces(enemy, PieceType::Rook),
+        pos.pieces(enemy, PieceType::Queen),
+        pos.pieces(enemy, PieceType::King));
+}
+
+/// Rejects syntactically valid FENs that describe a position no legal game can reach
+/// in ways the engine depends on (king lookup, castling and en-passant generation).
+[[nodiscard]] std::optional<FenParseError> validatePosition(const Position& pos) noexcept {
+    for (const Color c : {Color::White, Color::Black}) {
+        if (popCount(pos.pieces(c, PieceType::King)) != 1) {
+            return FenParseError::InvalidKingCount;
+        }
+    }
+
+    const Bitboard pawns = pos.pieces(Color::White, PieceType::Pawn) | pos.pieces(Color::Black, PieceType::Pawn);
+    if ((pawns & (kRank1 | kRank8)) != kEmptyBitboard) {
+        return FenParseError::PawnOnBackRank;
+    }
+
+    if (isKingAttacked(pos, opposite(pos.sideToMove()))) {
+        return FenParseError::SideNotToMoveInCheck;
+    }
+
+    struct CastlingRequirement {
+        CastlingRights right;
+        Square king;
+        Square rook;
+        Piece kingPiece;
+        Piece rookPiece;
+    };
+    constexpr CastlingRequirement kRequirements[] = {
+        {CastlingRights::WhiteKingside, Square::E1, Square::H1, Piece::WhiteKing, Piece::WhiteRook},
+        {CastlingRights::WhiteQueenside, Square::E1, Square::A1, Piece::WhiteKing, Piece::WhiteRook},
+        {CastlingRights::BlackKingside, Square::E8, Square::H8, Piece::BlackKing, Piece::BlackRook},
+        {CastlingRights::BlackQueenside, Square::E8, Square::A8, Piece::BlackKing, Piece::BlackRook},
+    };
+    for (const auto& req : kRequirements) {
+        if ((pos.castlingRights() & req.right) != CastlingRights::None &&
+            (pos.pieceAt(req.king) != req.kingPiece || pos.pieceAt(req.rook) != req.rookPiece)) {
+            return FenParseError::InconsistentCastlingRights;
+        }
+    }
+
+    const Square ep = pos.enPassantSquare();
+    if (ep != Square::None) {
+        // The opponent's pawn just moved two squares: it stands one rank beyond the target,
+        // and the target and the pawn's origin square are empty.
+        const bool whiteToMove = pos.sideToMove() == Color::White;
+        const int pawnStep = whiteToMove ? -8 : 8;
+        const auto at = [&](int offset) { return static_cast<Square>(squareIndex(ep) + offset); };
+        const Piece movedPawn = whiteToMove ? Piece::BlackPawn : Piece::WhitePawn;
+        if (pos.pieceAt(ep) != Piece::None || pos.pieceAt(at(pawnStep)) != movedPawn ||
+            pos.pieceAt(at(-pawnStep)) != Piece::None) {
+            return FenParseError::InconsistentEnPassantSquare;
+        }
+    }
+    return std::nullopt;
 }
 
 }  // namespace
@@ -294,6 +363,10 @@ FenResult<Position> Position::fromFen(std::string_view fen) noexcept {
     }
     pos.fullmoveNumber_ = fullmove;
     pos.zobristHash_ = zobrist::computeHash(pos);
+
+    if (const auto error = validatePosition(pos)) {
+        return *error;
+    }
 
     assert(pos.checkInvariants());
     return pos;

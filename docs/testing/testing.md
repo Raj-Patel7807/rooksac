@@ -14,6 +14,30 @@ Tests establish confidence in actual behaviour; documentation and a passing comp
 
 Commands are in the [development guide](../DEVELOPMENT.md); the latest recorded results are in [project status](../PROJECT_STATUS.md).
 
+## Rules correctness matrix
+
+| Rule / invariant | Where it is tested |
+| --- | --- |
+| Square, piece and 16-bit move encoding | `rooksac.core-types` |
+| FEN syntax, semantic validation, round trip | `rooksac.position` (`testFenCorpus`, `testSemanticFenValidation`) |
+| Attacks, sliders with blockers, pseudo-legal moves | `rooksac.movegen` |
+| Legal moves: pins, checks, double check, evasions | `rooksac.perft` reference suite and regression corpus |
+| Castling: rights, through/into/out of check, lost by capture | `rooksac.perft` reference suite (castling cases), `testSpecialRulesRegressionCorpus` |
+| En passant incl. pinned and discovered-check cases | `rooksac.perft` reference suite, `testSpecialRulesRegressionCorpus` |
+| Promotions and underpromotions | `rooksac.perft`, `rooksac.uci` (`testMoveFormattingAndParsing`) |
+| Make/unmake restores every field and the hash | `rooksac.perft` (`verifyTreeInvariants`), `rooksac.position` |
+| Incremental Zobrist = full recomputation | `rooksac.perft` (`verifyTreeInvariants`), `rooksac.zobrist_tt` |
+| Checkmate, stalemate, fifty-move rule | `rooksac.perft` (`testCheckmateAndStalemate`), `rooksac.search` |
+| Insufficient material | `rooksac.eval` |
+| Repetition (search path and game history) | `rooksac.search` (`testSearchPathRepetitionDetection`), `rooksac.uci` (`testGameHistoryRepetitionThroughUci`) |
+| UCI move parsing, malformed and illegal input, all-or-nothing `position` | `rooksac.uci` |
+
+Not covered: threefold-repetition adjudication in `evaluateGameState` (it has no game history; the GUI or match runner adjudicates).
+
+## Sanitizers
+
+The `clang-asan-ubsan` preset, or `-DROOKSAC_ENABLE_SANITIZERS=ON` with GCC/Clang on Linux, builds every test with AddressSanitizer and UndefinedBehaviorSanitizer. MinGW does not ship the sanitizer runtimes, so on Windows run it under WSL.
+
 ## Priorities
 
 Chess correctness first: perft against published references, make/unmake and hash restoration, checks, pins, castling, en passant, promotions, terminal and draw positions, malformed FEN/UCI input, and time interruption. See [Perft](perft.md).

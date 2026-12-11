@@ -2,7 +2,7 @@
 
 ## Concept and value
 
-A bitboard is a 64-bit integer whose bits correspond one-for-one with chess squares. Bitwise AND, OR, XOR, shifts, and population counts make sets of squares compact and efficient. A planned piece bitboard holds squares occupied by one color and piece type; color and total occupancy bitboards accelerate attack queries.
+A bitboard is a 64-bit integer whose bits correspond one-for-one with chess squares. Bitwise AND, OR, XOR, shifts, and population counts make sets of squares compact and efficient. A piece bitboard holds squares occupied by one color and piece type; color and total occupancy bitboards accelerate attack queries.
 
 ## Implemented primitives and position state
 
@@ -20,9 +20,21 @@ The `Position` class manages piece bitboards by `[color][piece_type]`, aggregate
 
 Position supports transactional FEN parsing via `Position::fromFen(std::string_view)` returning `FenResult<Position>`, complete FEN serialization via `Position::toFen()`, and exact reversible move execution via `makeMove(Move, UndoState&)` and `unmakeMove(Move, const UndoState&)`.
 
-## Planned engine design
+## FEN validation
 
-Attack generation, legal move filtering, perft tooling, evaluation, and search remain unimplemented. When hashing is introduced, incremental Zobrist hashing will be maintained during make/unmake.
+`fromFen` rejects malformed syntax (field count, ranks, piece characters, side, castling letters, en-passant rank, clocks). It also rejects well-formed FENs that describe positions the engine cannot handle safely:
+
+| Error | Rule |
+| --- | --- |
+| `InvalidKingCount` | exactly one king per side |
+| `PawnOnBackRank` | no pawns on rank 1 or 8 |
+| `SideNotToMoveInCheck` | the side that just moved cannot be in check |
+| `InconsistentCastlingRights` | each right needs its king and rook on their original squares |
+| `InconsistentEnPassantSquare` | the target and the pawn's origin are empty, and the pawn that just double-moved stands in front of the target |
+
+A double push always records the en-passant square, even when no capture is possible. That matches FEN as most GUIs write it and is accepted.
+
+Zobrist keys are updated incrementally during make/unmake. Tests check them against `zobrist::computeHash` at every node of the perft invariant walk (see [Perft](../testing/perft.md)).
 
 ## Alternatives and trade-offs
 
@@ -30,8 +42,8 @@ A mailbox or 2D array is easier to inspect square by square and can simplify ear
 
 ## Edge cases and testing
 
-State must distinguish side to move, lost castling rights, legal en-passant state, promotions, and counters. Future tests should round-trip FEN, test make/unmake restoration, validate occupancy invariants, and exercise unusual legal positions.
+`rooksac.position` covers FEN round trips, syntactic and semantic rejection, and make/unmake for quiet moves, captures, castling, en passant and promotions. `rooksac.perft` checks every reachable position to depth 3 from 23 reference positions (see [Perft](../testing/perft.md)).
 
 ## Future work and references
 
-Implementation details, incremental updates, and table layout remain open. See [move generation](move-generation.md), [glossary](../reference/glossary.md), and [Chess Programming Wiki](https://www.chessprogramming.org/Bitboards).
+See [move generation](move-generation.md), [glossary](../reference/glossary.md), and [Chess Programming Wiki](https://www.chessprogramming.org/Bitboards).
