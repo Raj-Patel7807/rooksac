@@ -283,8 +283,13 @@ def stage_train(run: Run) -> Dict:
         dataset_manifest_checksum=extract["manifest_sha256"], device=t["device"], log_every=t["log_every"],
     )
     best = os.path.join(run.train_dir, "best.pt")
+    import torch
+
+    epochs_run = int(torch.load(os.path.join(run.train_dir, "last.pt"), map_location="cpu", weights_only=False)["epoch"])
+    best_ckpt = torch.load(best, map_location="cpu", weights_only=False)
     return {"best_checkpoint": best, "best_checkpoint_sha256": sha256_file(best),
-            "best_val_loss": summary["best_val_loss"], "epochs_run": len(summary["history"]),
+            "best_epoch": int(best_ckpt["epoch"]), "best_val_loss": float(best_ckpt["best_metric"]),
+            "epochs_run": epochs_run,
             "history": summary["history"], "device": summary["config"].get("device")}
 
 
@@ -333,7 +338,8 @@ def stage_export(run: Run) -> Dict:
         "source_inputs": [{k: i[k] for k in ("name", "sha256")} for i in run.result("validate")["inputs"]],
         "best_val_loss": train["best_val_loss"],
         "test_metrics": {k: evaluation[k] for k in ("positions", "policy_top1_acc", "legal_top1_acc",
-                                                    "legal_top5_acc", "value_mse", "result_accuracy")},
+                                                    "legal_top5_acc", "value_mse", "result_accuracy",
+                                                    "decisive_sign_accuracy")},
     }
     digest = export_rks(_load_best(run), run.model_path, metadata_extra=meta, checkpoint_path=train["best_checkpoint"])
     return {"model": run.model_path, "sha256": digest, "bytes": os.path.getsize(run.model_path)}
@@ -423,7 +429,7 @@ def stage_report(run: Run) -> Dict:
         "| --- | --- |",
     ]
     for key in ("policy_loss", "policy_top1_acc", "policy_top5_acc", "legal_top1_acc", "legal_top5_acc",
-                "value_mse", "value_mae", "result_accuracy", "value_calibration_error"):
+                "value_mse", "value_mae", "result_accuracy", "decisive_sign_accuracy", "value_calibration_error"):
         lines.append(f"| {key} | {ev[key]} |")
     lines += ["", "| Phase | Positions | Legal top-1 | Value MSE |", "| --- | --- | --- | --- |"]
     lines += [f"| {k} | {v['positions']} | {v['legal_top1_acc']} | {v['value_mse']} |" for k, v in ev["by_phase"].items()]

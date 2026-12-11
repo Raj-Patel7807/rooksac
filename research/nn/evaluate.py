@@ -4,7 +4,8 @@ Reports, over the split (or its first `max_positions` positions):
 - policy cross-entropy, top-1/top-5 accuracy over the whole action vocabulary, and the same
   accuracies with illegal moves masked out (what the engine would actually choose from);
 - value MSE/MAE, game-result accuracy (value > 1/3 predicts a White win, < -1/3 a Black win,
-  otherwise a draw) and a five-bin calibration table;
+  otherwise a draw), the share of decisive games whose winner the value's sign picks, and a
+  five-bin calibration table;
 - the same core numbers broken down by game phase and by average player rating.
 """
 
@@ -54,6 +55,7 @@ class _Accumulator:
         self.top1 = self.top5 = self.legal_top1 = self.legal_top5 = 0
         self.value_se = self.value_ae = 0.0
         self.result_correct = 0
+        self.decisive = self.decisive_correct = 0
 
     def summary(self) -> Dict[str, float]:
         n = max(self.n, 1)
@@ -67,6 +69,7 @@ class _Accumulator:
             "value_mse": round(self.value_se / n, 5),
             "value_mae": round(self.value_ae / n, 5),
             "result_accuracy": round(self.result_correct / n, 5),
+            "decisive_sign_accuracy": round(self.decisive_correct / max(self.decisive, 1), 5),
         }
 
 
@@ -141,6 +144,9 @@ def evaluate_split(
                     acc.value_se += (v - t) ** 2
                     acc.value_ae += abs(v - t)
                     acc.result_correct += int(predicted == round(t))
+                    if t != 0.0:
+                        acc.decisive += 1
+                        acc.decisive_correct += int((v > 0) == (t > 0))
 
                 b = min(int(np.searchsorted(bin_edges, v, side="right")) - 1, 4)
                 b = max(b, 0)
