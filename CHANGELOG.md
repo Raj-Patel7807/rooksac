@@ -8,11 +8,48 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Added
+---
 
-- Per-depth UCI `info depth … score cp … nodes … nps … time … pv` lines emitted after every
-  completed iterative-deepening iteration, matching standard GUI expectations.
-- `DepthCallback` type alias in `search.hpp`; optional 7th parameter on `search::search()`.
+## [1.0.0-rc.1] — 2026-12-11
+
+Release candidate. Classical-only: the engine ships without a trained model, and the one real-data
+model produced so far is weaker than classical play. Evidence and the release gate are in
+[docs/releases/v1.0.0-rc.1.md](docs/releases/v1.0.0-rc.1.md).
+
+### Engine
+
+- Rule hardening: impossible FEN positions rejected; 23-position perft reference suite with a
+  full-tree make/unmake and Zobrist invariant walk; ASan/UBSan run recorded.
+- Search: check extension, repetition detection against UCI game history, full PV output, per-depth
+  UCI `info` lines, `score mate N` for mate scores.
+- Evaluation: endgame mop-up and passed-pawn terms (king distance, rule of the square, rook behind
+  passer). NNUE placeholder removed.
+- Neural: `.rks` v2 loader with SHA-256 check, value-only forward path, `ROOKSAC_MODEL_PATH`,
+  clear per-`go` fallback message when a model cannot be used; a failed reload unloads the model.
+
+### ML pipeline
+
+- One command (`python -m research.pipeline run`) from `.pgn`/`.pgn.gz`/`.pgn.zst` to an exported
+  `.rks` with streaming filters, game-level split, resumable fingerprinted stages and a native
+  parity check. Smoke test in the automated suite.
+
+### Backend
+
+- Liveness/readiness/health endpoints, bounded engine pool with deadlines, kill-on-cancel and crash
+  restart, FEN validation, versioned WebSocket analysis protocol, `pv` and `time_ms` in results.
+- Docker image runs as a non-root user, holds no model and defaults to Classical.
+- Frontend image healthcheck probes `127.0.0.1` (it probed `localhost`, which resolved to IPv6 and
+  always failed).
+
+### Frontend
+
+- Rebuilt play flow: side choice, depth levels, clocks, promotion, keyboard input, move navigation,
+  saved games and PGN, live analysis with reconnect, persisted settings. Playwright E2E against the
+  real backend and engine.
+
+### Documentation
+
+- Release checklist, release notes, third-party notices for bundled dependencies.
 
 ---
 

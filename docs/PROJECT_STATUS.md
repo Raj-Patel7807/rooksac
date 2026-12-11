@@ -24,7 +24,7 @@ network trained offline in PyTorch, and a small web app for playing against the 
 
 - C++ inference against a trained model runs only when an ignored local `research/checkpoints/model_test.rks` exists. The synthetic-model test and the Python parity test (`research/tests/test_native_parity.py`, which needs a built probe) cover the same code path otherwise.
 - Frontend E2E: Playwright runs against the real backend and engine locally. It is not part of CI, and only Chromium (desktop and Pixel 7 emulation) is tested.
-- Docker and Render/Vercel configuration: static Dockerfile checks are automated. The backend image was built and run once by hand in Phase 06 (see below). Docker Compose and the frontend image were not run.
+- Docker and Render/Vercel configuration: static Dockerfile checks are automated. Both images were built and run together by hand in Phase 08 (see below); `docker compose up` itself was not run, and Render/Vercel deploys were never tried.
 
 ## Partially implemented
 
@@ -73,4 +73,15 @@ Phase 06 (2026-12-11): C++ 15/15, research 39/39, tools 7/7, backend 27/27 (17 n
 
 Phase 07 (2026-12-11): frontend lint, typecheck and build are clean; Vitest 37/37 and Playwright 6/6 pass against the real backend and engine. Backend 28/28.
 
-Not run: clang-tidy, Docker Compose, the frontend image, CI on GitHub.
+Phase 08 (2026-12-11, release candidate v1.0.0-rc.1, classical-only):
+- clean Release and Debug builds: 15/15 each
+- ASan + UBSan (WSL): 15/15, no sanitizer reports
+- backend 28/28, research 39/39, tools 7/7
+- frontend from a clean `npm ci`: lint and typecheck clean, Vitest 37/37, build OK, Playwright 6/6
+- the backend and frontend images were built and run together on a private network: backend healthy as uid 10001, frontend healthy as `nginx` (uid 101; its healthcheck was fixed to probe `127.0.0.1`), serves the app and proxies `/api` to the backend, and a mate-in-one analysis through the proxy returns `score_mate: 1`; both containers stop cleanly
+- real-model parity re-checked (64 positions)
+- match against `main`: 60 games, 55.0%, inconclusive
+
+Details and the release gate are in the [release notes](releases/v1.0.0-rc.1.md).
+
+Not run: clang-tidy, `docker compose up` with the checked-in file (its fixed container names clashed with other local containers), CI on GitHub, a real UCI GUI.

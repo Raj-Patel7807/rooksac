@@ -14,6 +14,15 @@ Phases run in order. A phase finishes when its criteria are met and its tests ha
 | 07 Frontend | Smooth play vs engine | Side choice, real difficulty levels, clocks, promotions, move navigation, PGN import/export, analysis, responsive layout, loading/error/reconnect states; no dead controls |
 | 08 Final verification | Clean, demo-ready repository | All suites re-run and recorded; end-to-end game through the UI; README matches reality; classical-only release stated plainly if no trained model exists |
 
+Status (2026-12-11): phases 01–08 are done; v1.0.0-rc.1 is a classical-only release candidate ([release notes](releases/v1.0.0-rc.1.md)).
+
+## Next steps
+
+- A fast neural evaluation (incrementally updated network) so a model can compete with classical search at equal time.
+- Longer training runs on more data, judged by engine matches rather than loss alone.
+- Playwright E2E and the sanitizer build in CI.
+- A larger, quieter match against the previous release to settle the inconclusive strength result.
+
 ## Known risks
 
 - Full Lichess dumps are tens of GB; Phase 04 must stream and filter, and training must fit a laptop-class CPU/GPU.
