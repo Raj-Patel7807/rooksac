@@ -83,7 +83,8 @@ class TestDockerConfigSmoke(unittest.TestCase):
         # Key exclusions
         self.assertIn(".git", content)
         self.assertIn("node_modules", content)
-        self.assertIn("research/data/*.jsonl", content)
+        self.assertIn("research/data/", content)
+        self.assertIn("tmp/", content)
         self.assertIn("research/checkpoints/*.pt", content)
         self.assertIn(".venv", content)
 

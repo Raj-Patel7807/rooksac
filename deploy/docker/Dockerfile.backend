@@ -20,7 +20,6 @@ WORKDIR /app
 # Copy CMake build definitions and C++ engine source
 COPY CMakeLists.txt ./
 COPY engine/ ./engine/
-COPY docs/ ./docs/
 
 RUN cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
     && cmake --build build --target rooksac rooksac_bench
