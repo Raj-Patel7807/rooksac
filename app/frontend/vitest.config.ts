@@ -7,5 +7,7 @@ export default defineConfig({
         globals: true,
         environment: "jsdom",
         setupFiles: "./src/test/setup.ts",
+        // Playwright end-to-end tests run separately with `npm run e2e`.
+        exclude: ["e2e/**", "node_modules/**"],
     },
 });
