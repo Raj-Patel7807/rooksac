@@ -155,6 +155,12 @@ rooksac_configure_warnings(rooksac)
 rooksac_configure_sanitizers(rooksac)
 rooksac_configure_clang_tidy(rooksac)
 
+add_executable(rooksac_nn_probe engine/apps/rooksac_nn_probe_main.cpp)
+target_link_libraries(rooksac_nn_probe PRIVATE rooksac_core)
+rooksac_configure_warnings(rooksac_nn_probe)
+rooksac_configure_sanitizers(rooksac_nn_probe)
+rooksac_configure_clang_tidy(rooksac_nn_probe)
+
 add_executable(rooksac_bench engine/apps/rooksac_bench_main.cpp)
 target_link_libraries(rooksac_bench PRIVATE rooksac_core)
 rooksac_configure_warnings(rooksac_bench)
