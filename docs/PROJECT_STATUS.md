@@ -10,9 +10,9 @@ network trained offline in PyTorch, and a small web app for playing against the 
 
 | Area | What exists | Evidence |
 | --- | --- | --- |
-| Core rules | Bitboards, FEN, make/unmake with `UndoState`, legal move generation (castling, en passant, promotions), checkmate/stalemate/50-move/insufficient material | `rooksac.position`, `rooksac.movegen`, `rooksac.perft` (CPW positions incl. Kiwipete) |
-| Hashing | Incremental Zobrist keys, checked against full recomputation | `rooksac.zobrist_tt` |
-| Search | Negamax alpha-beta, iterative deepening, quiescence, TT, PVS, aspiration windows, null-move pruning, LMR, killers, history, SEE | `rooksac.search`, `rooksac.tactical` |
+| Core rules | Bitboards, FEN parsing with rejection of impossible positions, make/unmake with `UndoState`, legal move generation (castling, en passant, promotions), checkmate/stalemate/50-move/insufficient material | `rooksac.position`, `rooksac.movegen`, `rooksac.perft` (23-position reference suite to depth 4–7, full-tree invariant walk) |
+| Hashing | Incremental Zobrist keys, checked against full recomputation at every perft-walk node | `rooksac.zobrist_tt`, `rooksac.perft` |
+| Search | Negamax alpha-beta, iterative deepening, quiescence, TT, PVS, aspiration windows, null-move pruning, LMR, killers, history, SEE; repetition draws along the search path and against UCI game history | `rooksac.search`, `rooksac.uci`, `rooksac.tactical` |
 | Evaluation | Tapered classical evaluation (PeSTO PSTs, pawn structure, king safety, mobility, bishop pair, rook files) | `rooksac.eval` |
 | Time / UCI | Time manager (movetime, clocks, increments), UCI session incl. `EvalMode`, `ModelPath`, `UsePolicy`, `NeuralWeight`, `Hash`, `bench` | `rooksac.uci` |
 | Native inference | `.rks` v2 loader with SHA-256 check, residual CNN forward pass, 18-plane encoding matching Python golden tensors, policy move ordering, classical fallback | `rooksac.neural_eval` |
@@ -22,10 +22,9 @@ network trained offline in PyTorch, and a small web app for playing against the 
 
 ## Implemented but not adequately tested
 
-- Real-model C++ inference test runs only when an ignored local `research/checkpoints/model_test.rks` exists; in a clean checkout (and CI) it is skipped.
+- Real-model C++ inference and corrupt-model rejection tests run only when an ignored local `research/checkpoints/model_test.rks` exists; in a clean checkout (and CI) they are skipped. Scheduled for Phase 05.
 - Frontend/backend integration: unit tests mock `fetch`/WebSocket; no test drives a real backend and engine together.
 - Docker images and Render/Vercel configuration: only static Dockerfile checks are automated; no container was run during verification.
-- Sanitizers: CMake presets exist (`clang-asan-ubsan`) but have not been run in this environment.
 
 ## Partially implemented
 
@@ -62,4 +61,6 @@ Run on Windows 11 with GCC 14.2 (MinGW runtime first on `PATH`), Python 3.12, No
 | Tools | `uv run python -m unittest discover -s tools/tests` | 7/7 passed |
 | Frontend | `npm run lint` · `npx tsc -b` · `npm test` · `npm run build` | 0 errors (3 warnings) · clean · 19/19 passed · built |
 
-Not run: sanitizers, clang-tidy, Docker builds, CI on GitHub.
+Phase 02 (2026-12-11): all 15 C++ suites also pass under AddressSanitizer + UndefinedBehaviorSanitizer (GCC 13.3, Debug, WSL Ubuntu 24.04, `-DROOKSAC_ENABLE_SANITIZERS=ON`) with no sanitizer reports. The Release perft suite takes about 2 s; under ASan it takes about 10 min.
+
+Not run: clang-tidy, Docker builds, CI on GitHub.
