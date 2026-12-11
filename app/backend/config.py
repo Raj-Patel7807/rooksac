@@ -1,6 +1,6 @@
 import os
 import shutil
-from typing import Annotated, List, Optional
+from typing import Annotated, List
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, NoDecode

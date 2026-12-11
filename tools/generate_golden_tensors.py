@@ -15,7 +15,7 @@ Positions covered:
 """
 
 import json
-from research.nn.features import fen_to_tensor, encode_move, decode_move, parse_uci_move, VOCAB_SIZE
+from research.nn.features import fen_to_tensor
 
 GOLDEN_POSITIONS = [
     # 1. Initial position

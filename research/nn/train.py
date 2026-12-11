@@ -334,7 +334,6 @@ def run_training_pipeline(
     """
     set_seed(seed)
     os.makedirs(output_dir, exist_ok=True)
-    device_name = device
     device = resolve_device(device)
     scaler = torch.amp.GradScaler("cuda") if amp and device.type == "cuda" else None
     streaming = isinstance(train_dataset, IterableDataset)

@@ -24,8 +24,6 @@ Tests:
 """
 
 import os
-import re
-import subprocess
 import unittest
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))

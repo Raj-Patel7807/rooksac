@@ -1,12 +1,10 @@
-import asyncio
-import os
 import unittest
 from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 
 from app.backend.main import app
 from app.backend.config import settings
-from app.backend.engine_manager import BoundedEnginePool, UciEngineProcess
+from app.backend.engine_manager import BoundedEnginePool
 
 
 class TestFastApiBackend(unittest.TestCase):
