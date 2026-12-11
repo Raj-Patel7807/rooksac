@@ -87,6 +87,11 @@ class TestPipeline(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("No input files match", out)
 
+    def test_zstd_magic_accepts_skippable_frames(self):
+        self.assertTrue(pipeline.looks_like_zstd(b"\x28\xb5\x2f\xfd"))
+        self.assertTrue(pipeline.looks_like_zstd(b"\x50\x2a\x4d\x18"))  # Lichess archives
+        self.assertFalse(pipeline.looks_like_zstd(b"PK\x03\x04"))
+
     def test_cuda_request_fails_clearly_without_cuda(self):
         import torch
 

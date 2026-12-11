@@ -197,13 +197,20 @@ def resolve_inputs(patterns: List[str]) -> List[str]:
     return [os.path.abspath(f) for f in dict.fromkeys(files)]
 
 
+def looks_like_zstd(head: bytes) -> bool:
+    """True for a zstd frame or a skippable frame (Lichess archives start with one)."""
+    if head == b"\x28\xb5\x2f\xfd":
+        return True
+    return len(head) == 4 and head[1:] == b"\x2a\x4d\x18" and 0x50 <= head[0] <= 0x5F
+
+
 def stage_validate(run: Run) -> Dict:
     inputs = resolve_inputs(run.config["data"]["inputs"])
     checked = []
     for path in inputs:
         with open(path, "rb") as f:
             head = f.read(4)
-        if path.endswith(".zst") and head != b"\x28\xb5\x2f\xfd":
+        if path.endswith(".zst") and not looks_like_zstd(head):
             raise PipelineError(f"Not a zstd file: {path}")
         if path.endswith(".gz") and head[:2] != b"\x1f\x8b":
             raise PipelineError(f"Not a gzip file: {path}")
