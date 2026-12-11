@@ -38,6 +38,7 @@ A competitive chess engine demands deep, stable search pruning, robust transposi
 - **Principal Variation Search (PVS)**: Searches first move with full window; subsequent moves with null-window $[\alpha, \alpha + 1]$, re-searching full window only upon fail-high.
 - **Late Move Reductions (LMR)**: Reduces search depth by 1 ply for late-ordered quiet moves at depth $\ge 3$.
 - **Null-Move Pruning (NMP)**: Bypasses side-to-move turn with $R=2$ reduction when side has non-pawn material and is not in check.
+- **Check Extension** (2026-12): a node whose side to move is in check is searched one ply deeper, capped at ply 64. Chosen over a general extension scheme because it is a single, testable rule that fixes a specific horizon failure (forced checking mates). It can be toggled with `SearchOptions::checkExtension`.
 - **Standard Benchmark Suite (`rooksac_bench`)**: 8 canonical positions covering startpos, tactical midgames, queen/rook endgames, and kingside attacks.
 
 ### 5. Classical Tapered Evaluation & Texel Tuning (Historical ADR-019, ADR-021)
@@ -45,6 +46,7 @@ A competitive chess engine demands deep, stable search pruning, robust transposi
 - Piece-square tables (PST) and material values defined for both Opening and Endgame phases.
 - Dynamic phase calculation based on remaining non-pawn material, interpolating evaluation score:
   $$\text{score} = \frac{\text{mg\_score} \cdot \text{phase} + \text{eg\_score} \cdot (24 - \text{phase})}{24}$$
+- Endgame knowledge is computed, not looked up (2026-12): a mop-up term for pawnless decisive material, and passed-pawn terms for king distance, the rule of the square and a rook behind the passer. Syzygy tablebases were considered and left out to keep the engine dependency-free; there are no position-specific answers or opening lines.
 - Texel Tuning framework optimizing evaluation coefficients by minimizing Mean Squared Error (MSE) between sigmoid win probability and actual game outcomes from master PGN datasets.
 - Wald's Sequential Probability Ratio Test (SPRT) evaluating candidate parameter sets against baseline under Elo hypotheses $(H_0: \text{Elo} \le 0, H_1: \text{Elo} \ge 5)$.
 

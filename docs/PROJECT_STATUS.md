@@ -12,8 +12,8 @@ network trained offline in PyTorch, and a small web app for playing against the 
 | --- | --- | --- |
 | Core rules | Bitboards, FEN parsing with rejection of impossible positions, make/unmake with `UndoState`, legal move generation (castling, en passant, promotions), checkmate/stalemate/50-move/insufficient material | `rooksac.position`, `rooksac.movegen`, `rooksac.perft` (23-position reference suite to depth 4–7, full-tree invariant walk) |
 | Hashing | Incremental Zobrist keys, checked against full recomputation at every perft-walk node | `rooksac.zobrist_tt`, `rooksac.perft` |
-| Search | Negamax alpha-beta, iterative deepening, quiescence, TT, PVS, aspiration windows, null-move pruning, LMR, killers, history, SEE; repetition draws along the search path and against UCI game history | `rooksac.search`, `rooksac.uci`, `rooksac.tactical` |
-| Evaluation | Tapered classical evaluation (PeSTO PSTs, pawn structure, king safety, mobility, bishop pair, rook files) | `rooksac.eval` |
+| Search | Negamax alpha-beta, iterative deepening, quiescence, TT, PVS, aspiration windows, null-move pruning, LMR, killers, history, SEE, check extension; full PV in UCI output; repetition draws along the search path and against UCI game history | `rooksac.search`, `rooksac.uci`, `rooksac.tactical` |
+| Evaluation | Tapered classical evaluation (PeSTO PSTs, pawn structure, king safety, mobility, bishop pair, rook files); endgame mop-up and passed-pawn terms (king distance, rule of the square, rook behind passer) | `rooksac.eval`, `rooksac.endgame` (KQK/KRK mates within fifty moves, K+P and pawn-race promotions) |
 | Time / UCI | Time manager (movetime, clocks, increments), UCI session incl. `EvalMode`, `ModelPath`, `UsePolicy`, `NeuralWeight`, `Hash`, `bench` | `rooksac.uci` |
 | Native inference | `.rks` v2 loader with SHA-256 check, residual CNN forward pass, 18-plane encoding matching Python golden tensors, policy move ordering, classical fallback | `rooksac.neural_eval` |
 | ML pipeline (small scale) | PGN → filtered, deduplicated, game-level split `.jsonl.gz` shards; training CLI with resume and early stopping; BatchNorm-fused export to `.rks` | `research/tests` |
@@ -47,7 +47,7 @@ network trained offline in PyTorch, and a small web app for playing against the 
 
 - **Backend health hang:** if the engine binary starts but exits at once (seen on Windows when a mismatched `libstdc++-6.dll` is found first on `PATH`), `GET /api/v1/health` never returns. Scheduled for Phase 06.
 - **Frontend lint warnings:** `PlayScreen.tsx` reads `handleTimeOut` before it is initialised and calls `Date.now()` during render. Scheduled for Phase 07.
-- **UCI search output:** the reported PV is a single move even at depth 8, and the start-position score swings from 92 cp at depth 7 to 0 at depth 8. Scheduled for Phase 03.
+- **Odd/even score swing:** the start-position score still alternates with depth (92 cp at depth 7, 0 at depth 8), because there is no side-to-move (tempo) term. A tempo bonus was not added in Phase 03 because there was no match evidence for it. The PV is now reported in full.
 
 ## Verification results (2026-12-11)
 
@@ -62,5 +62,7 @@ Run on Windows 11 with GCC 14.2 (MinGW runtime first on `PATH`), Python 3.12, No
 | Frontend | `npm run lint` · `npx tsc -b` · `npm test` · `npm run build` | 0 errors (3 warnings) · clean · 19/19 passed · built |
 
 Phase 02 (2026-12-11): all 15 C++ suites also pass under AddressSanitizer + UndefinedBehaviorSanitizer (GCC 13.3, Debug, WSL Ubuntu 24.04, `-DROOKSAC_ENABLE_SANITIZERS=ON`) with no sanitizer reports. The Release perft suite takes about 2 s; under ASan it takes about 10 min.
+
+Phase 03 (2026-12-11): 16/16 C++ suites pass (new `rooksac.endgame`); tools 7/7. Change-by-change match results are in [ENGINE_STRENGTH.md](ENGINE_STRENGTH.md) and are all inconclusive.
 
 Not run: clang-tidy, Docker builds, CI on GitHub.

@@ -26,6 +26,18 @@ All reported matches adhere to the standard controls specified in [`docs/match_c
 
 M-001 only shows that depth-2 search beats a 1-ply material grabber. It is a smoke test, not a rating, and no Elo estimate for RookSac exists yet.
 
+### Phase 03 change-by-change matches
+
+Each candidate build played the build before it with `tools/run_match.py`: both sides `classical`, time control 5 s + 0.05 s per move, 10 games in parallel, paired openings from `tools/openings_balanced.epd` (200 positions within ±80 cp at depth 8, generated with `--generate-openings 200 --seed 1`; SHA-256 `81b5ac3776686b9e53ee5c3cff2f7db30c3c763d0cb83173c2f16c29f08cce57`), 400-ply cap with threefold adjudication. Windows 11, GCC 14.2 Release. Matches were stopped short of an SPRT decision, so none of these is evidence of a strength gain. Each change is justified by its own test, and the matches only show that it did not cost measurable strength.
+
+| Match | Candidate | Baseline | Games | W / D / L | Score | Elo [95% CI] |
+| :---- | :-------- | :------- | ----: | :-------- | ----: | :----------- |
+| M-002 | Mop-up evaluation (`ecd47dd`) | Phase 02 build (`3c0722b`) | 276 (stopped early) | 106 / 66 / 104 | 50.4% | about +3, roughly ±35 |
+| M-003 | Check extension (`a6983a9`) | M-002 candidate | 120 | 34 / 54 / 32 | 50.8% | +5.8 [−40.5, +52.3] |
+| M-004 | Passed-pawn endgame terms (`ad9f0f4`) | M-003 candidate | 120 | 48 / 25 / 47 | 50.4% | +2.9 [−52.8, +58.8] |
+
+The M-002 interval is estimated from its score, because the run was stopped before the tool wrote its report. PGNs were kept locally and are not committed.
+
 ---
 
 ## 3. Supported Time Controls
