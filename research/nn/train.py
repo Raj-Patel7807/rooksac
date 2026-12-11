@@ -485,21 +485,9 @@ def run_training_pipeline(
             f"ValLoss: {val_metrics['total_loss']:.4f} Top1: {val_metrics['policy_top1_acc']:.2%} Top3: {val_metrics['policy_top3_acc']:.2%} VMSE: {val_metrics['value_mse']:.4f}"
         )
 
-        # Checkpoint: last.pt
-        last_ckpt_path = os.path.join(output_dir, "last.pt")
-        save_checkpoint(
-            path=last_ckpt_path,
-            model=model,
-            optimizer=optimizer,
-            scheduler=scheduler,
-            epoch=epoch,
-            best_metric=best_val_loss,
-            config=training_config,
-            metadata={**base_metadata, "last_metrics": epoch_record},
-        )
-
         # Best model selection by validation total loss
-        if val_metrics["total_loss"] < best_val_loss:
+        improved = val_metrics["total_loss"] < best_val_loss
+        if improved:
             best_val_loss = val_metrics["total_loss"]
             patience_counter = 0
             best_ckpt_path = os.path.join(output_dir, "best.pt")
@@ -516,9 +504,21 @@ def run_training_pipeline(
             print(f"  * New best validation loss: {best_val_loss:.4f} -> Saved {best_ckpt_path}")
         else:
             patience_counter += 1
-            if patience_counter >= patience:
-                print(f"Early stopping triggered at epoch {epoch} (patience={patience})")
-                break
+
+        # Checkpoint: last.pt, saved after the best-loss update so a resumed run keeps it
+        save_checkpoint(
+            path=os.path.join(output_dir, "last.pt"),
+            model=model,
+            optimizer=optimizer,
+            scheduler=scheduler,
+            epoch=epoch,
+            best_metric=best_val_loss,
+            config=training_config,
+            metadata={**base_metadata, "last_metrics": epoch_record},
+        )
+        if not improved and patience_counter >= patience:
+            print(f"Early stopping triggered at epoch {epoch} (patience={patience})")
+            break
 
     csv_file.close()
 
