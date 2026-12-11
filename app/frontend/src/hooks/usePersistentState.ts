@@ -1,18 +1,15 @@
 import { useEffect, useState } from "react";
 
 /**
- * useState backed by localStorage. Stored values that fail `isValid` (old versions,
- * manual edits) are ignored in favour of the default. Only non-sensitive preferences
- * and the user's own saved games are stored.
+ * useState backed by localStorage. `parse` turns the stored JSON into a value, or returns
+ * null to use `fallback` (missing key, old format, manual edits). Only non-sensitive
+ * preferences and the user's own saved games are stored.
  */
-export function usePersistentState<T>(key: string, fallback: T, isValid: (value: unknown) => value is T) {
+export function usePersistentState<T>(key: string, fallback: T, parse: (value: unknown) => T | null) {
     const [value, setValue] = useState<T>(() => {
         try {
             const raw = window.localStorage.getItem(key);
-            if (raw !== null) {
-                const parsed: unknown = JSON.parse(raw);
-                if (isValid(parsed)) return parsed;
-            }
+            if (raw !== null) return parse(JSON.parse(raw)) ?? fallback;
         } catch {
             // Unavailable storage or corrupt JSON: use the default.
         }
