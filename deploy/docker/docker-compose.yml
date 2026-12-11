@@ -50,6 +50,9 @@ services:
 
 networks:
     internal-net:
+        # Its own name, so the fixed subnet never requires recreating a network that other
+        # containers already use. Change the subnet (and TRUSTED_PROXIES) if it clashes.
+        name: rooksac-app-net
         driver: bridge
         ipam:
             config:
