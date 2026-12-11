@@ -19,6 +19,7 @@ research = [
     "torch>=2.2.0",
     "numpy>=1.26.0",
     "chess>=1.10.0",
+    "zstandard>=0.22",
 ]
 
 [tool.uv]

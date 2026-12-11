@@ -48,6 +48,6 @@ This record documents the origin, licensing, and terms of every external asset, 
     - Competition regulations (e.g. TCEC, CCC) permit models trained on Lichess CC0 game records provided no copyrighted proprietary network weights or proprietary engine evaluations are ingested.
 - **Data Hygiene Rules**:
     - Raw PGN archives (which can be 30GB+ compressed) must **never** be committed to the git repository.
-    - Only compact, deterministic dataset manifests and training metadata JSONs (`research/data/*_manifest.json`, `data_quality_report.json`) are committed.
+    - Extracted shards, manifests and training runs (`research/data/`, `research/runs/`) are git-ignored. The only committed game data is a 62 KB test fixture with the first 300 games of the January 2014 Lichess database (`research/tests/fixtures/`).
     - All data ingestion occurs through streaming generator pipelines (`tools/pgn_extract.py`) to bound peak working memory.
     - Whole-game partitioning strictly prevents position-level data leakage across train, validation, and test splits.
