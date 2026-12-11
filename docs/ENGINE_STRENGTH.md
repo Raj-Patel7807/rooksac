@@ -35,6 +35,7 @@ Each candidate build played the build before it with `tools/run_match.py`: both 
 | M-002 | Mop-up evaluation (`ecd47dd`) | Phase 02 build (`3c0722b`) | 276 (stopped early) | 106 / 66 / 104 | 50.4% | about +3, roughly ±35 |
 | M-003 | Check extension (`a6983a9`) | M-002 candidate | 120 | 34 / 54 / 32 | 50.8% | +5.8 [−40.5, +52.3] |
 | M-004 | Passed-pawn endgame terms (`ad9f0f4`) | M-003 candidate | 120 | 48 / 25 / 47 | 50.4% | +2.9 [−52.8, +58.8] |
+| M-005 | 15 cp tempo bonus (not committed) | M-004 candidate | 120 | 39 / 29 / 52 | 44.6% | −37.8 [−93.5, +16.1] — rejected |
 
 The M-002 interval is estimated from its score, because the run was stopped before the tool wrote its report. PGNs were kept locally and are not committed.
 

@@ -26,6 +26,8 @@ In RookSac, UCI protocol handling is cleanly decoupled from internal board repre
 | `quit`              | `quit`                                                                                              | Immediately halts search and exits the engine process cleanly.                                                                |
 | `setoption`         | `setoption name <name> [value <val>]`                                                               | Configures engine runtime parameters (Hash, EvalMode, ModelPath, UsePolicy, NeuralWeight).                                     |
 
+Pondering (`go ponder`, `ponderhit`) is not supported.
+
 ## Supported UCI Options
 
 - **`Hash`** (`type spin`, default: 64, min: 1, max: 1024): Transposition table size in megabytes.

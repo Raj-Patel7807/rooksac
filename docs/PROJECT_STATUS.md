@@ -47,7 +47,7 @@ network trained offline in PyTorch, and a small web app for playing against the 
 
 - **Backend health hang:** if the engine binary starts but exits at once (seen on Windows when a mismatched `libstdc++-6.dll` is found first on `PATH`), `GET /api/v1/health` never returns. Scheduled for Phase 06.
 - **Frontend lint warnings:** `PlayScreen.tsx` reads `handleTimeOut` before it is initialised and calls `Date.now()` during render. Scheduled for Phase 07.
-- **Odd/even score swing:** the start-position score still alternates with depth (92 cp at depth 7, 0 at depth 8), because there is no side-to-move (tempo) term. A tempo bonus was not added in Phase 03 because there was no match evidence for it. The PV is now reported in full.
+- **Odd/even score swing:** the start-position score still alternates with depth (92 cp at depth 7, 0 at depth 8), the usual odd/even effect: in odd-depth searches White makes one more developing move. A 15 cp tempo bonus only reduced the swing slightly and lost a 120-game match (44.6%, M-005), so it was not kept. The PV is now reported in full.
 
 ## Verification results (2026-12-11)
 
@@ -63,6 +63,6 @@ Run on Windows 11 with GCC 14.2 (MinGW runtime first on `PATH`), Python 3.12, No
 
 Phase 02 (2026-12-11): all 15 C++ suites also pass under AddressSanitizer + UndefinedBehaviorSanitizer (GCC 13.3, Debug, WSL Ubuntu 24.04, `-DROOKSAC_ENABLE_SANITIZERS=ON`) with no sanitizer reports. The Release perft suite takes about 2 s; under ASan it takes about 10 min.
 
-Phase 03 (2026-12-11): 16/16 C++ suites pass (new `rooksac.endgame`); tools 7/7. Change-by-change match results are in [ENGINE_STRENGTH.md](ENGINE_STRENGTH.md) and are all inconclusive.
+Phase 03 (2026-12-11): 15/15 C++ suites pass (new `rooksac.endgame`, NNUE placeholder test removed); tools 7/7. Change-by-change match results are in [ENGINE_STRENGTH.md](ENGINE_STRENGTH.md); the three kept changes are inconclusive, and the rejected tempo bonus measured negative.
 
 Not run: clang-tidy, Docker builds, CI on GitHub.
