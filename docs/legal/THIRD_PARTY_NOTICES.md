@@ -28,7 +28,6 @@ Installed separately (not in `requirements.txt`). Not shipped in the production 
 | Package         | License      | Notes                   |
 | --------------- | ------------ | ----------------------- |
 | torch (PyTorch) | BSD-3-Clause | Neural network training |
-| torchvision     | BSD-3-Clause | Dataset utilities       |
 | numpy           | BSD-3-Clause | Numerical arrays        |
 
 ## Development and build tools
