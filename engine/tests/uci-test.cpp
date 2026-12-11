@@ -315,6 +315,8 @@ void testUciNeuralConfigurationAndOptions() {
 
         const std::string s = out.str();
         require(s.find("fallback active") != std::string::npos, "Emits fallback active message");
+        require(s.find("has no loaded model; searching with Classical") != std::string::npos,
+                "Search reports the classical fallback instead of hiding it");
         require(s.find("bestmove ") != std::string::npos, "Search completes and emits bestmove under fallback");
     }
 

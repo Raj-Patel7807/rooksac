@@ -582,15 +582,15 @@ def main():
         },
         "neural": {
             "name": "RookSac-NeuralValue",
-            "options": {"EvalMode": "Neural", "ModelPath": os.path.abspath(args.model), "UsePolicy": "false", "Hash": "16"},
+            "options": {"ModelPath": os.path.abspath(args.model), "EvalMode": "Neural", "UsePolicy": "false", "Hash": "16"},
         },
         "neural_policy": {
             "name": "RookSac-NeuralValuePolicy",
-            "options": {"EvalMode": "Neural", "ModelPath": os.path.abspath(args.model), "UsePolicy": "true", "Hash": "16"},
+            "options": {"ModelPath": os.path.abspath(args.model), "EvalMode": "Neural", "UsePolicy": "true", "Hash": "16"},
         },
         "hybrid": {
             "name": "RookSac-Hybrid",
-            "options": {"EvalMode": "Hybrid", "ModelPath": os.path.abspath(args.model), "UsePolicy": "false", "NeuralWeight": "50", "Hash": "16"},
+            "options": {"ModelPath": os.path.abspath(args.model), "EvalMode": "Hybrid", "UsePolicy": "false", "NeuralWeight": "50", "Hash": "16"},
         },
     }
 

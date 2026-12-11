@@ -4,6 +4,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -145,7 +146,13 @@ std::optional<Move> parseMove(Position& position, std::string_view moveStr) {
 }
 
 EngineSession::EngineSession(std::istream& inStream, std::ostream& outStream, std::ostream& errStream)
-    : in_(inStream), out_(outStream), err_(errStream) {}
+    : in_(inStream), out_(outStream), err_(errStream) {
+    // ROOKSAC_MODEL_PATH supplies a default model path; "setoption name ModelPath" overrides it.
+    // The model is loaded lazily when EvalMode Neural or Hybrid is selected.
+    if (const char* envPath = std::getenv("ROOKSAC_MODEL_PATH"); envPath != nullptr) {
+        modelPath_ = envPath;
+    }
+}
 
 EngineSession::~EngineSession() {
     stopSearch();
@@ -414,6 +421,14 @@ void EngineSession::searchWorker(search::SearchLimits limits) {
 
     search::SearchOptions searchOpts{};
     searchOpts.usePolicy = usePolicy_;
+
+    // Never fall back silently: a neural mode without a loaded model is reported on every search.
+    if (evalMode_ != neural::EvalMode::Classical && !neural::getGlobalNeuralEvaluator().isLoaded()) {
+        out_ << "info string error: EvalMode "
+             << (evalMode_ == neural::EvalMode::Neural ? "Neural" : "Hybrid")
+             << " has no loaded model; searching with Classical evaluation\n";
+        out_.flush();
+    }
 
     const auto leafEvaluator = [this](const Position& pos) -> std::int32_t {
         if (evalMode_ == neural::EvalMode::Classical) {
