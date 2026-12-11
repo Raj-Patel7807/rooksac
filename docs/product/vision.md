@@ -2,7 +2,7 @@
 
 ## Motivation
 
-RookSac is a vehicle for rigorous computer-chess engineering. A chess engine concentrates systems concerns—compact state, correctness-sensitive transformations, exponential search, timing, and reproducible measurement—in one coherent project.
+RookSac is a personal learning project and a vehicle for rigorous computer-chess engineering. A chess engine concentrates systems concerns—compact state, correctness-sensitive transformations, exponential search, timing, and reproducible measurement—in one coherent project.
 
 ## Long-term vision
 
@@ -26,7 +26,7 @@ Develop a capable, understandable C++ engine from first principles, with each su
 
 ## Non-goals
 
-- A graphical chess client.
+- A full-featured chess website; the web app exists only to play and analyse against the engine.
 - Claims of playing strength without a reproducible method.
 - Python in the real-time search loop.
 - Adding complexity solely to resemble other engines.

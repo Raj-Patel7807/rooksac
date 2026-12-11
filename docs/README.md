@@ -1,67 +1,16 @@
 # RookSac documentation
 
-This index separates current facts from planned design. The repository has CMake build infrastructure, core chess value types, bitboard primitives, position state representation, FEN parsing, reversible make/unmake execution, piece attack tables, pseudo-legal and legal move generation, perft certification, material evaluation, baseline agents (random and greedy), and a match harness, but no tree search or positional evaluation; implemented artifacts define current behavior. Documentation below is authoritative for project intent, governance, and documented decisions.
+Start with [Project status](PROJECT_STATUS.md), which lists what the code does today, and the [Roadmap](ROADMAP.md), which lists what is planned. The code and tests define behaviour. If a document disagrees with them, the document is wrong.
 
-## Product direction
+| Area | Documents |
+| --- | --- |
+| Project | [Status](PROJECT_STATUS.md) · [Roadmap](ROADMAP.md) · [Vision](product/vision.md) · [Development guide](DEVELOPMENT.md) |
+| Architecture | [Architecture](ARCHITECTURE.md) · [Decision records](decisions/README.md) |
+| Engine | [Board](engine/board-representation.md) · [Move generation](engine/move-generation.md) · [Search](engine/search.md) · [Evaluation](engine/position-evaluation.md) · [Transposition table](engine/transposition-table.md) · [Time management](engine/time-management.md) · [UCI](engine/uci-protocol.md) |
+| Testing and strength | [Testing](testing/testing.md) · [Perft](testing/perft.md) · [Benchmarking](testing/benchmarking.md) · [Performance](testing/performance.md) · [Match protocol](match_config.md) · [Engine strength](ENGINE_STRENGTH.md) · [Benchmark data](benchmarks/) |
+| Machine learning | [ML pipeline](ml/README.md) · [`.rks` format](ml/RKS_FORMAT.md) |
+| Web app | [Backend](backend/README.md) · [Frontend](frontend/README.md) · [Operations runbook](operations/runbook.md) · [Environment variables](../deploy/ENV_SCHEMA.md) |
+| Conventions | [Code rules](engineering/code-rules.md) · [Naming and layout](engineering/naming-and-layout.md) · [Glossary](reference/glossary.md) · [References](reference/references.md) |
+| Legal | [Provenance](PROVENANCE.md) · [Licensing](legal/LICENSING_AND_NOTICES.md) · [Third-party notices](legal/THIRD_PARTY_NOTICES.md) |
 
-| Document                                                | Contents                                             | Read it when                                   |
-| ------------------------------------------------------- | ---------------------------------------------------- | ---------------------------------------------- |
-| [Vision](product/vision.md)                             | Motivation, philosophy, goals, and non-goals         | You want the project’s purpose and boundaries. |
-| [Product requirements](product/product-requirements.md) | Product requirements and success criteria            | You need the intended product scope.           |
-| [Requirements](product/requirements.md)                 | Identified, status-tracked requirements              | You are planning or reviewing a feature.       |
-| [Roadmap](product/roadmap.md)                           | Phased delivery plan and acceptance criteria         | You need sequencing and phase boundaries.      |
-| [Project status](PROJECT_STATUS.md)                     | Implemented, in-progress, planned, and deferred work | You need a factual delivery snapshot.          |
-
-## Architecture
-
-| Document                                       | Contents                                    | Read it when                            |
-| ---------------------------------------------- | ------------------------------------------- | --------------------------------------- |
-| [Architecture](architecture/architecture.md)   | System overview and component relationships | You need the big picture.               |
-| [Engine design](architecture/engine-design.md) | Subsystem responsibilities and data flow    | You are designing an engine change.     |
-| [Data flow](architecture/data-flow.md)         | Position-to-best-move processing path       | You are tracing interfaces or failures. |
-| [Decisions](decisions/README.md)               | Architecture decision records               | You need the reasoning behind a choice. |
-
-## Engine guides
-
-| Document                                               | Contents                                      | Read it when              |
-| ------------------------------------------------------ | --------------------------------------------- | ------------------------- |
-| [Board representation](engine/board-representation.md) | Planned position model and bitboard rationale | Beginning Phase 1.        |
-| [Move generation](engine/move-generation.md)           | Legal move correctness strategy               | Beginning Phase 2.        |
-| [Search](engine/search.md)                             | Planned search progression                    | Working on search phases. |
-| [Position evaluation](engine/position-evaluation.md)   | Classical evaluation direction                | Designing evaluation.     |
-| [Transposition table](engine/transposition-table.md)   | Hashing and table design                      | Adding search caching.    |
-| [Time management](engine/time-management.md)           | Planned clock-aware search                    | Integrating timed play.   |
-| [UCI protocol](engine/uci-protocol.md)                 | Planned GUI protocol boundary                 | Preparing UCI support.    |
-
-## Testing and performance
-
-| Document                                | Contents                                    | Read it when                     |
-| --------------------------------------- | ------------------------------------------- | -------------------------------- |
-| [Testing](testing/testing.md)           | Test strategy and quality gates             | Adding or reviewing behavior.    |
-| [Perft](testing/perft.md)               | Move-generation validation methodology      | Debugging legal moves.           |
-| [Benchmarking](testing/benchmarking.md) | Reproducible measurement practices          | Comparing a change.              |
-| [Performance](testing/performance.md)   | Performance design and profiling principles | Optimizing measured bottlenecks. |
-
-## Engineering and references
-
-| Document                                              | Contents                               | Read it when                       |
-| ----------------------------------------------------- | -------------------------------------- | ---------------------------------- |
-| [Code rules](engineering/code-rules.md)               | C++ and Python standards               | Writing project code or tooling.   |
-| [Build](engineering/build.md)                         | Intended CMake build policy            | Introducing a build configuration. |
-| [Naming and layout](engineering/naming-and-layout.md) | File naming and module-boundary policy | Adding project files or modules.   |
-| [Glossary](reference/glossary.md)                     | Shared engine terminology              | A term is unfamiliar.              |
-| [References](reference/references.md)                 | External primary and learning sources  | Researching a design.              |
-
-## Future component boundaries
-
-| Document                                                | Contents                                                         | Read it when                                 |
-| ------------------------------------------------------- | ---------------------------------------------------------------- | -------------------------------------------- |
-| [ML and research](ml/README.md)                         | Offline research boundary                                        | Planning experiments or model work.          |
-| [Backend](backend/README.md)                            | Future service boundary                                          | Planning the application backend.            |
-| [Frontend](frontend/README.md)                          | Future client boundary                                           | Planning the application frontend.           |
-| [Operations](operations/README.md)                      | Future delivery and runtime boundary                             | Planning CI, deployment, or operations.      |
-| [Legal](legal/README.md)                                | Legal-decision boundary                                          | Considering licensing or provenance work.    |
-| [Licensing and notices](legal/LICENSING_AND_NOTICES.md) | Legal inventory, licence decision gate, and asset-review process | Reviewing licence or provenance status.      |
-| [Third-party notices](legal/THIRD_PARTY_NOTICES.md)     | Current dependency and asset attribution inventory               | Adding or releasing a third-party component. |
-
-Repository-level [contribution guidance](../CONTRIBUTING.md), [security policy](../SECURITY.md), and [agent instructions](../AGENTS.md) also apply.
+Repository-level: [contributing](../CONTRIBUTING.md), [security policy](../SECURITY.md), [agent instructions](../AGENTS.md).

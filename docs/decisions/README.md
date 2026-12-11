@@ -1,6 +1,6 @@
 # Architecture Decision Records (ADRs)
 
-RookSac architectural decisions are consolidated into three major, comprehensive decision records:
+RookSac architectural decisions are consolidated into these records:
 
 1. [ADR 001: Native Chess Engine Core Architecture](ADR_001_ENGINE_ARCHITECTURE.md)
     - _Historical references consolidated:_ ADR-007 (Repository layout), ADR-008 (Legal provenance), ADR-009 (Bitboard primitives), ADR-010 (Position & reversible state), ADR-011 (Magic bitboards & attack masks), ADR-012 (Legal move generation & perft certification), ADR-013 (Baseline agents & material evaluation).
@@ -10,3 +10,6 @@ RookSac architectural decisions are consolidated into three major, comprehensive
 
 3. [ADR 003: Platform, API, and Deployment Architecture](ADR_003_SYSTEM_AND_DEPLOYMENT_ARCHITECTURE.md)
     - _Historical references consolidated:_ ADR-017 (UCI protocol & standalone binary), ADR-025 (FastAPI backend & engine pool), ADR-026 (React TypeScript frontend), ADR-027 (Production deployment & hardening).
+
+4. [ADR 009: Real Neural Model Inference](ADR_009_NEURAL_INFERENCE.md)
+    - `.rks` model container, integrity check, and native forward pass.
