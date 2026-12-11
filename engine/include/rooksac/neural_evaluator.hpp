@@ -185,6 +185,19 @@ public:
     /// \brief Returns model metadata.
     [[nodiscard]] const ModelMetadata& metadata() const noexcept { return metadata_; }
 
+    /// \brief Why the last loadModel call failed, without the file path; empty after a success.
+    [[nodiscard]] const std::string& lastError() const noexcept { return lastError_; }
+
+    /// \brief Forward passes run since the last resetCounters(): value-only leaf evaluations
+    /// (evaluateSideToMove) and full passes with policy logits (evaluate). Fallback
+    /// evaluations while no model is loaded are not counted.
+    [[nodiscard]] std::uint64_t valueEvaluations() const noexcept { return valueEvaluations_; }
+    [[nodiscard]] std::uint64_t policyEvaluations() const noexcept { return policyEvaluations_; }
+    void resetCounters() noexcept {
+        valueEvaluations_ = 0;
+        policyEvaluations_ = 0;
+    }
+
     /// \brief Evaluates the position and returns (valueScoreCentipawns, policyLogits).
     /// Value is returned from the perspective of the side to move (matching search convention).
     [[nodiscard]] std::pair<std::int32_t, std::vector<float>> evaluate(const Position& position) const;
@@ -206,6 +219,10 @@ private:
 
     ModelMetadata metadata_{};
     bool fallbackMode_ = false;
+    std::string lastError_;
+    // One search thread uses the evaluator at a time, so plain counters suffice.
+    mutable std::uint64_t valueEvaluations_ = 0;
+    mutable std::uint64_t policyEvaluations_ = 0;
 
     // Weights
     std::vector<float> convInW_; // [channels, 18, 3, 3]

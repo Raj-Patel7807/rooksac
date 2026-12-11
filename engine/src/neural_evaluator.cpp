@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <vector>
 
 #include "rooksac/evaluation.hpp"
@@ -159,47 +160,37 @@ bool NeuralEvaluator::loadModel(std::string_view modelPath, bool allowFallback) 
     // stale metadata pointing at partially overwritten weights.
     metadata_ = ModelMetadata{};
     fallbackMode_ = false;
+    lastError_.clear();
+
+    // Records why the load failed (without the path, which is the operator's business) and
+    // returns the result the caller expects: true when Classical fallback is allowed.
+    const auto fail = [&](const auto&... parts) {
+        std::ostringstream reason;
+        (reason << ... << parts);
+        lastError_ = reason.str();
+        std::cerr << "NeuralEvaluator error: " << lastError_ << " (" << modelPath << ")\n";
+        metadata_ = ModelMetadata{};
+        fallbackMode_ = allowFallback;
+        return allowFallback;
+    };
 
     if (modelPath.empty()) {
-        if (allowFallback) {
-            metadata_.isLoaded = false;
-            fallbackMode_ = true;
-            return true;
-        }
-        return false;
+        return fail("No model path configured");
     }
 
     std::error_code ec;
     const auto fileSize = std::filesystem::file_size(modelPath, ec);
     if (ec) {
-        std::cerr << "NeuralEvaluator error: Cannot access model file: " << modelPath << '\n';
-        if (allowFallback) {
-            metadata_.isLoaded = false;
-            fallbackMode_ = true;
-            return true;
-        }
-        return false;
+        return fail("Cannot access model file");
     }
 
     if (fileSize < kHeaderSize + kSha256DigestSize) {
-        std::cerr << "NeuralEvaluator error: File too small for header and checksum: " << modelPath << '\n';
-        if (allowFallback) {
-            metadata_.isLoaded = false;
-            fallbackMode_ = true;
-            return true;
-        }
-        return false;
+        return fail("File too small for header and checksum");
     }
 
     std::ifstream file(std::string(modelPath), std::ios::binary);
     if (!file.is_open()) {
-        std::cerr << "NeuralEvaluator error: Cannot open model file: " << modelPath << '\n';
-        if (allowFallback) {
-            metadata_.isLoaded = false;
-            fallbackMode_ = true;
-            return true;
-        }
-        return false;
+        return fail("Cannot open model file");
     }
 
     // Initialize SHA-256 hasher to stream and verify integrity
@@ -208,24 +199,12 @@ bool NeuralEvaluator::loadModel(std::string_view modelPath, bool allowFallback) 
     // 1. Read 64-byte Header
     std::array<std::uint8_t, kHeaderSize> headerBytes{};
     if (!file.read(reinterpret_cast<char*>(headerBytes.data()), static_cast<std::streamsize>(headerBytes.size()))) {
-        std::cerr << "NeuralEvaluator error: Cannot read header: " << modelPath << '\n';
-        if (allowFallback) {
-            metadata_.isLoaded = false;
-            fallbackMode_ = true;
-            return true;
-        }
-        return false;
+        return fail("Cannot read header");
     }
     hasher.update(headerBytes.data(), headerBytes.size());
 
     if (std::memcmp(headerBytes.data(), kMagicHeader, 8) != 0) {
-        std::cerr << "NeuralEvaluator error: Invalid model file magic in: " << modelPath << '\n';
-        if (allowFallback) {
-            metadata_.isLoaded = false;
-            fallbackMode_ = true;
-            return true;
-        }
-        return false;
+        return fail("Not a RookSac model file (bad magic)");
     }
 
     std::uint32_t version = 0;
@@ -250,15 +229,9 @@ bool NeuralEvaluator::loadModel(std::string_view modelPath, bool allowFallback) 
         numBlocks < 1 || numBlocks > 32 ||
         channels < 8 || channels > 512 ||
         numActions != kActionVocabSize) {
-        std::cerr << "NeuralEvaluator error: Incompatible model format or bounds exceeded (version="
-                  << version << ", blocks=" << numBlocks << ", channels=" << channels
-                  << ", actions=" << numActions << ")\n";
-        if (allowFallback) {
-            metadata_.isLoaded = false;
-            fallbackMode_ = true;
-            return true;
-        }
-        return false;
+        return fail("Incompatible model format or bounds exceeded (version="
+                 , version, ", blocks=", numBlocks, ", channels=", channels
+                 , ", actions=", numActions, ")");
     }
 
     // Calculate expected payload size
@@ -270,44 +243,27 @@ bool NeuralEvaluator::loadModel(std::string_view modelPath, bool allowFallback) 
         (convInFloats + resBlockFloats + policyFloats + valueFloats) * sizeof(float));
 
     if (payloadBytes != expectedPayloadBytes) {
-        std::cerr << "NeuralEvaluator error: Payload byte count mismatch in header (got "
-                  << payloadBytes << ", expected " << expectedPayloadBytes << ")\n";
-        if (allowFallback) {
-            metadata_.isLoaded = false;
-            fallbackMode_ = true;
-            return true;
-        }
-        return false;
+        return fail("Payload byte count mismatch in header (got "
+                 , payloadBytes, ", expected ", expectedPayloadBytes, ")");
     }
 
     const std::uint64_t expectedTotalSize = kHeaderSize + metaBytes + payloadBytes + kSha256DigestSize;
     if (fileSize != expectedTotalSize) {
-        std::cerr << "NeuralEvaluator error: File size mismatch (actual=" << fileSize
-                  << ", expected=" << expectedTotalSize << ")\n";
-        if (allowFallback) {
-            metadata_.isLoaded = false;
-            fallbackMode_ = true;
-            return true;
-        }
-        return false;
+        return fail("File size mismatch (actual=", fileSize
+                 , ", expected=", expectedTotalSize, ")");
     }
 
     // 2. Read JSON Metadata
     std::string jsonMeta(metaBytes, '\0');
     if (metaBytes > 0) {
         if (!file.read(jsonMeta.data(), static_cast<std::streamsize>(metaBytes))) {
-            std::cerr << "NeuralEvaluator error: Incomplete metadata payload\n";
-            if (allowFallback) {
-                metadata_.isLoaded = false;
-                fallbackMode_ = true;
-                return true;
-            }
-            return false;
+            return fail("Incomplete metadata payload");
         }
         hasher.update(jsonMeta.data(), jsonMeta.size());
     }
 
     // Helper lambda to read a float buffer, update hasher, and check for NaN/Inf
+    bool nonFiniteWeight = false;
     auto readWeights = [&](std::vector<float>& buf, std::size_t count) -> bool {
         buf.resize(count);
         const std::streamsize bytesToRead = static_cast<std::streamsize>(count * sizeof(float));
@@ -317,7 +273,7 @@ bool NeuralEvaluator::loadModel(std::string_view modelPath, bool allowFallback) 
         hasher.update(buf.data(), static_cast<std::size_t>(bytesToRead));
         for (std::size_t i = 0; i < count; ++i) {
             if (std::isnan(buf[i]) || std::isinf(buf[i])) {
-                std::cerr << "NeuralEvaluator error: NaN or Inf weight detected\n";
+                nonFiniteWeight = true;
                 return false;
             }
         }
@@ -328,13 +284,7 @@ bool NeuralEvaluator::loadModel(std::string_view modelPath, bool allowFallback) 
     // 3.1 Conv In
     if (!readWeights(convInW_, channels * kInputChannels * 3 * 3) ||
         !readWeights(convInB_, channels)) {
-        std::cerr << "NeuralEvaluator error: Failed reading Conv In weights\n";
-        if (allowFallback) {
-            metadata_.isLoaded = false;
-            fallbackMode_ = true;
-            return true;
-        }
-        return false;
+        return fail(nonFiniteWeight ? "NaN or Inf weight in" : "Truncated", " input convolution weights");
     }
 
     // 3.2 ResBlocks
@@ -344,13 +294,7 @@ bool NeuralEvaluator::loadModel(std::string_view modelPath, bool allowFallback) 
             !readWeights(blocks_[b].b1, channels) ||
             !readWeights(blocks_[b].w2, channels * channels * 3 * 3) ||
             !readWeights(blocks_[b].b2, channels)) {
-            std::cerr << "NeuralEvaluator error: Failed reading ResBlock " << b << " weights\n";
-            if (allowFallback) {
-                metadata_.isLoaded = false;
-                fallbackMode_ = true;
-                return true;
-            }
-            return false;
+            return fail(nonFiniteWeight ? "NaN or Inf weight in" : "Truncated", " residual block ", b, " weights");
         }
     }
 
@@ -359,13 +303,7 @@ bool NeuralEvaluator::loadModel(std::string_view modelPath, bool allowFallback) 
         !readWeights(policyConvB_, 16) ||
         !readWeights(policyFcW_, numActions * 16 * 64) ||
         !readWeights(policyFcB_, numActions)) {
-        std::cerr << "NeuralEvaluator error: Failed reading Policy Head weights\n";
-        if (allowFallback) {
-            metadata_.isLoaded = false;
-            fallbackMode_ = true;
-            return true;
-        }
-        return false;
+        return fail(nonFiniteWeight ? "NaN or Inf weight in" : "Truncated", " policy head weights");
     }
 
     // 3.4 Value Head
@@ -375,36 +313,18 @@ bool NeuralEvaluator::loadModel(std::string_view modelPath, bool allowFallback) 
         !readWeights(valueFc1B_, 64) ||
         !readWeights(valueFc2W_, 1 * 64) ||
         !readWeights(valueFc2B_, 1)) {
-        std::cerr << "NeuralEvaluator error: Failed reading Value Head weights\n";
-        if (allowFallback) {
-            metadata_.isLoaded = false;
-            fallbackMode_ = true;
-            return true;
-        }
-        return false;
+        return fail(nonFiniteWeight ? "NaN or Inf weight in" : "Truncated", " value head weights");
     }
 
     // 4. Read & Verify SHA-256 Checksum
     std::array<std::uint8_t, kSha256DigestSize> fileDigest{};
     if (!file.read(reinterpret_cast<char*>(fileDigest.data()), kSha256DigestSize)) {
-        std::cerr << "NeuralEvaluator error: Cannot read checksum trailer\n";
-        if (allowFallback) {
-            metadata_.isLoaded = false;
-            fallbackMode_ = true;
-            return true;
-        }
-        return false;
+        return fail("Cannot read checksum trailer");
     }
 
     const auto computedDigest = hasher.finalize();
     if (std::memcmp(fileDigest.data(), computedDigest.data(), kSha256DigestSize) != 0) {
-        std::cerr << "NeuralEvaluator error: SHA-256 checksum mismatch (corrupted model file)\n";
-        if (allowFallback) {
-            metadata_.isLoaded = false;
-            fallbackMode_ = true;
-            return true;
-        }
-        return false;
+        return fail("SHA-256 checksum mismatch (corrupted model file)");
     }
 
     metadata_.name = "RookSac-NativeCNN";
@@ -484,6 +404,7 @@ std::pair<std::int32_t, std::vector<float>> NeuralEvaluator::evaluate(const Posi
         return {eval::evaluateSideToMove(position), std::vector<float>(kActionVocabSize, 0.0f)};
     }
 
+    ++policyEvaluations_;
     const FeatureTensor tensor = encodePosition(position);
     const auto [vWhite, logits] = forwardPass(tensor);
 
@@ -496,6 +417,7 @@ std::int32_t NeuralEvaluator::evaluateSideToMove(const Position& position) const
     if (!metadata_.isLoaded) {
         return eval::evaluateSideToMove(position);
     }
+    ++valueEvaluations_;
     const FeatureTensor tensor = encodePosition(position);
     const float vWhite = forwardImpl(tensor, /*computePolicy=*/false).first;
     const float vStm = (position.sideToMove() == Color::White) ? vWhite : -vWhite;

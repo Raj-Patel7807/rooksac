@@ -1,5 +1,6 @@
 #include "rooksac/uci.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <charconv>
 #include <chrono>
@@ -64,6 +65,17 @@ std::optional<std::uint64_t> parseUint64(std::string_view sv) {
         return val;
     }
     return std::nullopt;
+}
+
+const char* evalModeName(neural::EvalMode mode) noexcept {
+    switch (mode) {
+        case neural::EvalMode::Neural:
+            return "Neural";
+        case neural::EvalMode::Hybrid:
+            return "Hybrid";
+        default:
+            return "Classical";
+    }
 }
 
 }  // namespace
@@ -437,27 +449,27 @@ void EngineSession::searchWorker(search::SearchLimits limits) {
         out_.flush();
     }
 
-    const auto leafEvaluator = [this](const Position& pos) -> std::int32_t {
-        if (evalMode_ == neural::EvalMode::Classical) {
+    auto& evaluator = neural::getGlobalNeuralEvaluator();
+    evaluator.resetCounters();
+    // The mode the search really uses: a neural mode without a model runs on Classical.
+    const neural::EvalMode effectiveMode = evaluator.isLoaded() ? evalMode_ : neural::EvalMode::Classical;
+    const float weight = std::clamp(neuralWeight_, 0.0f, 1.0f);
+
+    const auto leafEvaluator = [&evaluator, effectiveMode, weight](const Position& pos) -> std::int32_t {
+        if (effectiveMode == neural::EvalMode::Classical) {
             return eval::evaluateSideToMove(pos);
         }
-
-        auto& evaluator = neural::getGlobalNeuralEvaluator();
-        if (!evaluator.isLoaded()) {
-            return eval::evaluateSideToMove(pos);
-        }
-
-        if (evalMode_ == neural::EvalMode::Neural) {
+        if (effectiveMode == neural::EvalMode::Neural || weight >= 1.0f) {
             return evaluator.evaluateSideToMove(pos);
         }
-
-        // Blended / Hybrid
+        // Hybrid: (1 - w) * classical + w * neural; a zero weight never runs the network.
         const std::int32_t classical = eval::evaluateSideToMove(pos);
-        const std::int32_t neural = evaluator.evaluateSideToMove(pos);
-        const float w = std::clamp(neuralWeight_, 0.0f, 1.0f);
-        const auto blended = static_cast<std::int32_t>(
-            std::round((1.0f - w) * static_cast<float>(classical) + w * static_cast<float>(neural)));
-        return blended;
+        if (weight <= 0.0f) {
+            return classical;
+        }
+        const std::int32_t neuralScore = evaluator.evaluateSideToMove(pos);
+        return static_cast<std::int32_t>(
+            std::round((1.0f - weight) * static_cast<float>(classical) + weight * static_cast<float>(neuralScore)));
     };
 
     const auto result = search::search(
@@ -468,6 +480,11 @@ void EngineSession::searchWorker(search::SearchLimits limits) {
         &ttable_,
         searchOpts,
         &infoCallback);
+
+    // What the search actually ran, measured rather than inferred from the options.
+    out_ << "info string evalstats mode " << evalModeName(effectiveMode)
+         << " value_evals " << evaluator.valueEvaluations()
+         << " policy_evals " << evaluator.policyEvaluations() << '\n';
 
     // Emit bestmove strictly to stdout
     if (result.bestMove.has_value()) {
@@ -521,10 +538,14 @@ void EngineSession::handleSetOption(std::string_view args) {
             auto& evaluator = neural::getGlobalNeuralEvaluator();
             const bool allowFallback = (evalMode_ != neural::EvalMode::Neural);
             const bool ok = evaluator.loadModel(modelPath_, allowFallback);
+            if (!evaluator.isLoaded()) {
+                // The reason goes to stdout so a GUI or the backend can show it; it never contains the path.
+                out_ << "info string model error: " << evaluator.lastError() << '\n';
+            }
             if (!ok && !allowFallback) {
                 fallbackActive_ = false;
                 err_ << "info string error: failed to load model strictly from " << modelPath_ << '\n';
-                out_ << "info string error: model load failed for " << modelPath_ << '\n';
+                out_ << "info string error: model load failed\n";
                 out_.flush();
             } else if (!evaluator.isLoaded() && allowFallback) {
                 fallbackActive_ = true;
@@ -558,6 +579,7 @@ void EngineSession::handleSetOption(std::string_view args) {
                         const bool ok = evaluator.loadModel(modelPath_, /*allowFallback=*/false);
                         if (!ok) {
                             err_ << "info string error: EvalMode=Neural requires a valid model file\n";
+                            out_ << "info string model error: " << evaluator.lastError() << '\n';
                             out_ << "info string error: EvalMode=Neural requires a valid model file\n";
                             out_.flush();
                         }
