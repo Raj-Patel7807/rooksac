@@ -36,7 +36,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, IterableDataset
 
 from research.nn.dataset import ShardedChessDataset
 from research.nn.features import VOCAB_SIZE, VOCAB_VERSION
@@ -64,6 +64,17 @@ def set_seed(seed: int = 42):
         torch.cuda.manual_seed_all(seed)
 
 
+def resolve_device(device: str = "auto") -> torch.device:
+    """Maps 'auto' | 'cpu' | 'cuda' to a torch device; 'cuda' fails clearly when unavailable."""
+    if device == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("device 'cuda' requested but CUDA is not available in this PyTorch build")
+    if device not in ("cpu", "cuda"):
+        raise ValueError(f"Unknown device '{device}' (expected auto, cpu or cuda)")
+    return torch.device(device)
+
+
 def collect_system_provenance() -> Dict[str, Any]:
     return {
         "python_version": platform.python_version(),
@@ -85,6 +96,8 @@ def train_epoch(
     value_weight: float = 1.0,
     grad_clip: float = 1.0,
     device: torch.device = torch.device("cpu"),
+    scaler: Optional["torch.amp.GradScaler"] = None,
+    log_every: int = 0,
 ) -> Tuple[float, float, float, float]:
     """Runs a single training epoch.
 
@@ -97,25 +110,35 @@ def train_epoch(
     correct_policy = 0
     total_samples = 0
 
-    for x, target_policy, target_val in loader:
+    started = time.time()
+    for step, (x, target_policy, target_val) in enumerate(loader, start=1):
         x = x.to(device, non_blocking=True)
         target_policy = target_policy.to(device, non_blocking=True)
         target_val = target_val.to(device, non_blocking=True)
 
         optimizer.zero_grad()
-        p_logits, v_pred = model(x)
-
-        p_loss = policy_criterion(p_logits, target_policy)
-        v_loss = value_criterion(v_pred, target_val)
-        loss = p_loss + value_weight * v_loss
+        # Mixed precision only on CUDA; the CPU path stays in float32.
+        with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=scaler is not None):
+            p_logits, v_pred = model(x)
+            p_loss = policy_criterion(p_logits.float(), target_policy)
+            v_loss = value_criterion(v_pred.float(), target_val)
+            loss = p_loss + value_weight * v_loss
 
         if torch.isnan(loss) or torch.isinf(loss):
             raise ValueError(f"Encountered NaN/Inf loss during training! (policy_loss={p_loss.item()}, value_loss={v_loss.item()})")
 
-        loss.backward()
-        if grad_clip > 0.0:
-            torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
-        optimizer.step()
+        if scaler is not None:
+            scaler.scale(loss).backward()
+            scaler.unscale_(optimizer)
+            if grad_clip > 0.0:
+                torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+            scaler.step(optimizer)
+            scaler.update()
+        else:
+            loss.backward()
+            if grad_clip > 0.0:
+                torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+            optimizer.step()
 
         batch_size = x.size(0)
         total_loss += loss.item() * batch_size
@@ -125,6 +148,9 @@ def train_epoch(
         preds = torch.argmax(p_logits, dim=-1)
         correct_policy += (preds == target_policy).sum().item()
         total_samples += batch_size
+        if log_every and step % log_every == 0:
+            rate = total_samples / max(time.time() - started, 1e-9)
+            print(f"  step {step}: loss {total_loss / total_samples:.4f}, {rate:.0f} positions/s", flush=True)
 
     if total_samples == 0:
         raise ValueError("Cannot train on an empty DataLoader.")
@@ -297,11 +323,21 @@ def run_training_pipeline(
     resume_checkpoint: Optional[str] = None,
     is_smoke_test: bool = False,
     dataset_manifest_checksum: Optional[str] = None,
+    device: str = "auto",
+    amp: bool = True,
+    log_every: int = 0,
 ) -> Dict[str, Any]:
-    """Executes the complete supervised training pipeline."""
+    """Executes the complete supervised training pipeline.
+
+    Accepts map-style datasets (shuffled by the DataLoader) or `StreamingShardDataset`
+    (shuffled by its own buffer, reshuffled each epoch).
+    """
     set_seed(seed)
     os.makedirs(output_dir, exist_ok=True)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device_name = device
+    device = resolve_device(device)
+    scaler = torch.amp.GradScaler("cuda") if amp and device.type == "cuda" else None
+    streaming = isinstance(train_dataset, IterableDataset)
 
     if len(train_dataset) == 0:
         raise ValueError("Cannot train on an empty training dataset!")
@@ -311,7 +347,7 @@ def run_training_pipeline(
     train_loader = DataLoader(
         train_dataset,
         batch_size=batch_size,
-        shuffle=True,
+        shuffle=not streaming,
         num_workers=num_workers,
         pin_memory=pin_memory and torch.cuda.is_available(),
     )
@@ -351,6 +387,8 @@ def run_training_pipeline(
         "seed": seed,
         "is_smoke_test": is_smoke_test,
         "dataset_manifest_checksum": dataset_manifest_checksum,
+        "device": device_name,
+        "mixed_precision": scaler is not None,
     }
 
     base_metadata = {
@@ -392,6 +430,8 @@ def run_training_pipeline(
     for epoch in range(start_epoch, epochs + 1):
         t0 = time.time()
         curr_lr = optimizer.param_groups[0]["lr"]
+        if hasattr(train_dataset, "set_epoch"):
+            train_dataset.set_epoch(epoch)
 
         tr_loss, tr_acc, tr_p_loss, tr_v_loss = train_epoch(
             model=model,
@@ -402,6 +442,8 @@ def run_training_pipeline(
             value_weight=value_weight,
             grad_clip=grad_clip,
             device=device,
+            scaler=scaler,
+            log_every=log_every,
         )
 
         val_metrics = evaluate_dataset(

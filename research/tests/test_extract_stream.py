@@ -13,6 +13,7 @@ import unittest
 import chess
 
 from research.nn.features import decode_move, encode_move, parse_uci_move
+from research.nn.dataset import StreamingShardDataset
 from tools.pgn_extract import GameFilter, extract_dataset, time_control_category
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "lichess_2014-01_first300.pgn.zst")
@@ -141,6 +142,20 @@ class TestStreamingExtraction(unittest.TestCase):
         self.assertIn("e8g8", moves)  # black short castle
         self.assertEqual(moves["e5d6"]["result"], 0.5)
         self.assertEqual(moves["b2a1q"]["result"], 0.0)
+
+    def test_streaming_dataset_covers_split_and_reshuffles(self):
+        extract_dataset([FIXTURE], self.out("ds"), GameFilter(), shard_size_positions=500)
+        manifest = os.path.join(self.out("ds"), "dataset_manifest.json")
+        ds = StreamingShardDataset.from_manifest(manifest, "train", shuffle_buffer=200, seed=1)
+        ds.set_epoch(1)
+        first = [int(policy) for _, policy, _ in ds]
+        ds.set_epoch(2)
+        second = [int(policy) for _, policy, _ in ds]
+        plain = [int(policy) for _, policy, _ in StreamingShardDataset.from_manifest(manifest, "train")]
+        self.assertEqual(len(first), len(ds))
+        self.assertEqual(sorted(first), sorted(plain))
+        self.assertEqual(sorted(second), sorted(plain))
+        self.assertNotEqual(first, second)
 
     def test_missing_input_fails_clearly(self):
         with self.assertRaises(FileNotFoundError):
