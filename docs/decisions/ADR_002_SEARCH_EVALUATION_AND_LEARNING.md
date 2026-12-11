@@ -52,7 +52,8 @@ A competitive chess engine demands deep, stable search pruning, robust transposi
 
 ### 6. Neural Network Research & Native Inference Integration (Historical ADR-022, ADR-023, ADR-024)
 
-- **Supervised Policy-Value Pipeline (`research/nn/`)**: PyTorch pipeline using 18-plane feature tensors (12 piece planes, turn, castling rights, en passant) and 4,096-move action vocabulary, trained with joint loss ($\mathcal{L}_{\text{CE}} + c \cdot \mathcal{L}_{\text{MSE}}$).
+- **Supervised Policy-Value Pipeline (`research/nn/`)**: PyTorch pipeline using 18-plane feature tensors (12 piece planes, turn, castling rights, en passant) and a 4,240-action vocabulary (4,096 from-to moves plus 144 underpromotions), trained with joint loss ($\mathcal{L}_{\text{CE}} + c \cdot \mathcal{L}_{\text{MSE}}$).
+- **One-command data and training pipeline (2026-12)**: `research/pipeline.py` with a TOML config (standard library `tomllib`, no YAML dependency) and fingerprinted stages so reruns skip finished work and never overwrite results from a different configuration. Data is streamed from `.pgn.zst` and split per game by a seeded hash of the move list rather than by shuffling a list of games, so extraction needs no in-memory game list and the split is independent of input order; the cost is that split sizes match the ratios only approximately. The native `rooksac_nn_probe` executable lets the pipeline compare exported models with PyTorch instead of trusting the export.
 - **Native C++ Neural Evaluator (`rooksac::NeuralEvaluator`)**: Native zero-allocation inference kernel evaluating position leaves directly inside C++ search, calibrated to centipawns via inverse sigmoid.
 - **NNUE Research Track**: removed in 2026-12. It had hand-set weights derived from piece values, ignored its model path and was not reachable from search or UCI, so it added code without adding an evaluator.
 

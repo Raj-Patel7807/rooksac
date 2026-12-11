@@ -40,6 +40,7 @@ Executables: `rooksac` (UCI engine), `rooksac_bench` (fixed benchmark suite), `r
 uv sync --frozen --extra research      # omit --extra research if you do not need PyTorch
 uv run python -m unittest discover -s app/backend/tests
 uv run python -m unittest discover -s research/tests
+uv run python -m research.pipeline run --smoke-test   # whole training pipeline on the bundled fixture
 uv run python -m unittest discover -s tools/tests
 uv run uvicorn app.backend.main:app --reload    # backend on :8000
 ```

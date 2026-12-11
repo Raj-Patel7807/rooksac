@@ -81,46 +81,73 @@ Both Python and C++ encoders:
 
 ---
 
-## 4. End-to-End Workflow: Train, Export & Run
+## 4. Training Pipeline (one command)
 
-A new developer can train a neural model, export it to native `.rks` v2 container format, and execute search in UCI mode with the following steps:
+`research/pipeline.py` takes Lichess `.pgn.zst` archives to an exported, natively verified `.rks` model:
 
-### 1. Extract Dataset from PGN
 ```bash
-python tools/pgn_extract.py \
-  --pgn-file games.pgn \
-  --output-dir research/data/dataset \
-  --train-ratio 0.8 --val-ratio 0.1 --test-ratio 0.1
+uv sync --extra research                                   # torch, numpy, zstandard
+cmake --build build --target rooksac_nn_probe              # native check used by the verify stage
+uv run python -m research.pipeline run --smoke-test        # bundled 300-game fixture, about 30 s
+uv run python -m research.pipeline run --config research/configs/lichess.toml \
+    --input "/path/to/lichess_db_standard_rated_2014-0*.pgn.zst"
 ```
 
-### 2. Train Policy-Value Network
-```bash
-# To train on extracted dataset shards:
-python research/nn/train.py \
-  --dataset research/data/dataset \
-  --output-dir research/checkpoints/run_01 \
-  --epochs 20 --batch-size 128
+Download monthly files from [database.lichess.org](https://database.lichess.org/) (CC0). They are never committed: put them in `research/data/lichess/` (git-ignored, the config's default input glob) or pass `--input`. Run commands from the repository root; relative paths in the config are resolved from there.
 
-# Or run explicit quick smoke test on synthetic fixtures:
-python research/nn/train.py \
-  --smoke-test \
-  --output-dir research/checkpoints/smoke_out \
-  --epochs 2
-```
+### Stages
 
-### 3. Export to Binary `.rks` Format
-```bash
-python tools/export_model.py \
-  --checkpoint research/checkpoints/run_01/best.pt \
-  --output research/checkpoints/model_v1.rks
-```
+| Stage | What it does | Output in the run directory |
+| --- | --- | --- |
+| `validate` | Expands input globs, checks gzip/zstd magic bytes (zstd skippable frames included), hashes every input | `stages/validate.json` |
+| `extract` | Streams games, filters by header, replays moves, samples positions, splits by game, writes shards | `data/` (shards, `dataset_manifest.json`, `data_quality_report.json`, per-split game id lists) |
+| `train` | Trains `PolicyValueNet` from streamed shards with early stopping on validation loss | `train/` (`last.pt`, `best.pt`, `training_metrics.csv`, `training_summary.json`) |
+| `evaluate` | Scores `best.pt` on the held-out test split | `evaluation.json` |
+| `export` | Writes the `.rks` model with config, dataset/input hashes and test metrics in its metadata | `model/rooksac_policy_value.rks` |
+| `verify` | Runs the exported model through the C++ engine (`rooksac_nn_probe`) and compares with PyTorch | `parity.json` |
+| `report` | Summary for people and a machine-readable record of the run | `report.md`, `run_manifest.json` |
 
-### 4. Run C++ Engine in Neural Mode
+`run` executes all stages in order and stops at the first failure; any stage can be run alone (`python -m research.pipeline evaluate --config ...`). Default run directory: `research/runs/<config name>` (git-ignored). Console output is also appended to `logs/pipeline.log`.
+
+Options: `--config`, `--input`, `--output`, `--device auto|cpu|cuda`, `--smoke-test`, `--dry-run` (show what would run), `--resume` (continue training from `train/last.pt`), `--force` (redo stages and replace outputs).
+
+Each completed stage records a fingerprint of its configuration and of the stages before it. Re-running skips stages that are up to date. A stage whose existing output came from a different configuration is refused unless `--force` is given, and an existing model file is never replaced without `--force`. Extraction writes to `data.partial/` and only replaces `data/` when it finishes.
+
+### Data rules
+
+- **Filters** (`[filters]`): rated games only, Lichess speed category (`ultrabullet`, `bullet`, `blitz`, `rapid`, `classical`, `correspondence`, from base + 40 × increment), minimum/maximum rating of both players, results, excluded terminations (default `Abandoned`, `Rules infraction`), UTC date range, game length in plies. Non-standard variants, custom start positions, unknown results, malformed or truncated games and illegal moves are always rejected. Every rejected game is counted under its reason in `data_quality_report.json`.
+- **Sampling**: the first `skip_opening_ply` plies are skipped, each remaining position is kept with probability `sample_rate` (a seeded hash, so it is reproducible), and at most `max_positions_per_game` evenly spaced positions are kept per game.
+- **Labels**: the played move (validated as legal) as the policy target, and the final game result from **White's perspective** as the value target (1 White win, 0 draw, −1 Black win). Each record also keeps the side to move, ply, game id and average rating.
+- **Split**: each game goes to train/val/test by a seeded SHA-256 hash of its move list, after duplicates (same moves and result) are removed. A game's split does not depend on input order, worker count or the other games, and output is byte-identical across runs and worker counts. The manifest records the seed, shard checksums and checksums of the per-split game id lists.
+- **Memory**: games are read and parsed in bounded batches; positions go straight to shards; training reads shards through a fixed shuffle buffer. The only structure that grows with the input is the duplicate-detection set (one 64-bit key per accepted game).
+
+### Evaluation metrics
+
+Computed on the test split (at most `evaluate.max_positions` positions): policy cross-entropy; top-1 and top-5 accuracy over the whole 4,240-action vocabulary and over legal moves only (what the engine chooses from); value MSE and MAE; game-result accuracy (value above 1/3 predicts a White win, below −1/3 a Black win, otherwise a draw); a five-bin calibration table; and the same numbers split by game phase (opening before ply 20, endgame with six or fewer pieces besides kings and pawns) and by average rating.
+
+### Hardware, storage and runtime
+
+- CPU-only works and is the default target; CUDA is used when `device = "auto"` finds it (mixed precision on CUDA only). `--device cuda` fails clearly when CUDA is unavailable.
+- Measured on a 12-thread laptop CPU without CUDA: about 750 training positions/s for the default 4-block, 32-channel network and about 350/s for 4 × 64. Parsing runs in `data.workers` processes.
+- Storage: one 2014 monthly archive is 110–260 MB compressed. Extracted shards take roughly 25–30 bytes per position compressed. The default model file is about 18 MB, most of it the 4,240-way policy layer.
+- The default `research/configs/lichess.toml` (40,000 games, about 0.8M positions, 3 epochs) is sized to finish in about an hour on such a laptop. Do not point it at a whole year of data without raising the game cap deliberately and checking the time per epoch first.
+
+### Troubleshooting
+
+- `Native probe not found`: build it (`cmake --build build --target rooksac_nn_probe`) or set `ROOKSAC_NN_PROBE` to its path.
+- Probe exits with `0xC0000139` on Windows: the MinGW runtime that built the engine must come first on `PATH` (see [DEVELOPMENT.md](../DEVELOPMENT.md)).
+- `different configuration`: the run directory holds results from other settings. Use a new `--output` or `--force`.
+- `Extraction produced no val positions`: the filters or game cap left too few games for the split ratios.
+- Interrupted training: run the same command with `--resume`.
+
+The lower-level tools are still available: `python -m tools.pgn_extract`, `python -m research.nn.train`, `python -m tools.export_model`.
+
+### Running the engine with a trained model
 ```bash
 # Using UCI:
 ./build/rooksac
 uci
-setoption name ModelPath value research/checkpoints/model_v1.rks
+setoption name ModelPath value research/runs/lichess/model/rooksac_policy_value.rks
 setoption name EvalMode value Neural
 setoption name UsePolicy value true
 isready

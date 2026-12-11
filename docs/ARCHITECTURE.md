@@ -109,7 +109,6 @@ UCI protocol adherence rules:
 
 ## 6. Research Pipeline (`research/`)
 
-- **Data Representation (`research/nn/features.py`)**: Encodes `chess.Board` into 18x8x8 planar float tensor (6 piece types $\times$ 2 colors + castling + ep + repetitions).
-- **Neural Architecture (`research/nn/model.py`)**: `PolicyValueNetwork` with convolutional backbone, residual blocks, policy head (action space 4672 or 1968), and value head ($v \in [-1, 1]$).
-- **Training Pipeline (`research/nn/train.py`)**: PGN parser, self-play / Lichess dataset loader, MSE value loss + cross-entropy policy loss.
-- **Bridge to C++**: Checkpoint saved as `.pt` (PyTorch format). Currently disconnected from native C++ runtime (see Provenance and Compliance).
+- **Data Representation (`research/nn/features.py`)**: Encodes a FEN into an 18x8x8 planar float tensor (12 piece planes, side to move, 4 castling planes, en-passant file), identical to the C++ `encodePosition`; moves map to a 4,240-action vocabulary.
+- **Neural Architecture (`research/nn/model.py`)**: `PolicyValueNet`, a residual CNN with a 4,240-logit policy head and a tanh value head ($v \in [-1, 1]$, White's perspective).
+- **Pipeline (`research/pipeline.py`)**: one command from Lichess `.pgn.zst` archives through streaming extraction (`tools/pgn_extract.py`), training (`research/nn/train.py`), held-out evaluation (`research/nn/evaluate.py`), `.rks` export (`tools/export_model.py`) and a native parity check (`rooksac_nn_probe`). See [ML pipeline](ml/README.md).
