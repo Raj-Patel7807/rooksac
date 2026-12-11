@@ -13,3 +13,6 @@ RookSac architectural decisions are consolidated into these records:
 
 4. [ADR 009: Real Neural Model Inference](ADR_009_NEURAL_INFERENCE.md)
     - `.rks` model container, integrity check, and native forward pass.
+
+5. [ADR 010: Frontend Game State and Live Analysis](ADR_010_FRONTEND_GAME_STATE.md)
+    - chess.js as the client rule source, the `usePlayGame` controller, timestamp clocks, and the WebSocket analysis client.

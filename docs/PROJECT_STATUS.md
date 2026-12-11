@@ -18,17 +18,17 @@ network trained offline in PyTorch, and a small web app for playing against the 
 | Native inference | `.rks` v2 loader with SHA-256 check, residual CNN forward pass, 18-plane encoding matching Python golden tensors, policy move ordering, reported classical fallback; loaded-model path tested with a synthetic model generated at test time | `rooksac.neural_eval`, `rooksac.uci` |
 | ML pipeline | One command (`python -m research.pipeline run`) from `.pgn`/`.pgn.gz`/`.pgn.zst` through streaming header filters, sampling, game-level hash split, streamed training, held-out evaluation, `.rks` export and a native C++ parity check, with fingerprinted resumable stages | `research/tests` (smoke test of the whole pipeline on a 300-game Lichess fixture) |
 | Backend | FastAPI `/live`, `/ready`, `/health`, `/analysis`, `/pgn/import`, versioned WebSocket analysis with cancel; bounded pool with deadlines, kill-on-cancel and crash restart; FEN legality validation; rate limiting | `app/backend/tests` (includes real-engine runtime tests) |
-| Frontend | React 19 app: play vs engine with clocks and time controls, move list, promotion dialog, game-over modal, analysis view, settings | `app/frontend` Vitest suite |
+| Frontend | React 19 app: engine or two-player games with side choice, depth-based levels, clocks with flag fall, move navigation, keyboard move input, promotion, results, saved games and PGN; live WebSocket analysis with PV; persisted settings | `app/frontend` Vitest suite, Playwright E2E (`npm run e2e`) |
 
 ## Implemented but not adequately tested
 
 - C++ inference against a trained model runs only when an ignored local `research/checkpoints/model_test.rks` exists. The synthetic-model test and the Python parity test (`research/tests/test_native_parity.py`, which needs a built probe) cover the same code path otherwise.
-- Frontend/backend integration: frontend unit tests mock `fetch` and WebSocket. Backend tests drive a real engine, but no test runs the frontend against the backend.
+- Frontend E2E: Playwright runs against the real backend and engine locally. It is not part of CI, and only Chromium (desktop and Pixel 7 emulation) is tested.
 - Docker and Render/Vercel configuration: static Dockerfile checks are automated. The backend image was built and run once by hand in Phase 06 (see below). Docker Compose and the frontend image were not run.
 
 ## Partially implemented
 
-- **Difficulty:** frontend exposes only an engine move-time setting, not distinct strength levels.
+- **Difficulty:** six levels set only the search depth; they are not calibrated to any rating scale.
 - **Strength measurement:** match harness and SPRT tooling exist; the only recorded match (depth-2 negamax vs greedy, 20 games) is not a rating.
 
 ## Not implemented
@@ -43,7 +43,6 @@ network trained offline in PyTorch, and a small web app for playing against the 
 
 ## Known defects
 
-- **Frontend lint warnings:** `PlayScreen.tsx` reads `handleTimeOut` before it is initialised and calls `Date.now()` during render. Scheduled for Phase 07.
 - **Odd/even score swing:** the start-position score still alternates with depth (92 cp at depth 7, 0 at depth 8), the usual odd/even effect: in odd-depth searches White makes one more developing move. A 15 cp tempo bonus only reduced the swing slightly and lost a 120-game match (44.6%, M-005), so it was not kept. The PV is now reported in full.
 
 ## Verification results (2026-12-11)
@@ -56,7 +55,7 @@ Run on Windows 11 with GCC 14.2 (MinGW runtime first on `PATH`), Python 3.12, No
 | Backend | `uv run python -m unittest discover -s app/backend/tests` | 10/10 passed |
 | Research | `uv run python -m unittest discover -s research/tests` | 22/22 passed |
 | Tools | `uv run python -m unittest discover -s tools/tests` | 7/7 passed |
-| Frontend | `npm run lint` · `npx tsc -b` · `npm test` · `npm run build` | 0 errors (3 warnings) · clean · 19/19 passed · built |
+| Frontend | `npm run lint` · `npx tsc -b` · `npm test` · `npm run build` · `npm run e2e` | clean · clean · 37/37 passed · built · 6/6 passed |
 
 Phase 02 (2026-12-11): all 15 C++ suites also pass under AddressSanitizer + UndefinedBehaviorSanitizer (GCC 13.3, Debug, WSL Ubuntu 24.04, `-DROOKSAC_ENABLE_SANITIZERS=ON`) with no sanitizer reports. The Release perft suite takes about 2 s; under ASan it takes about 10 min.
 
@@ -71,5 +70,7 @@ Phase 06 (2026-12-11): C++ 15/15, research 39/39, tools 7/7, backend 27/27 (17 n
 - mate-in-one analysis returns `score_mate: 1`
 - an illegal FEN returns 400
 - `docker stop` exits with code 0 in about 1 s
+
+Phase 07 (2026-12-11): frontend lint, typecheck and build are clean; Vitest 37/37 and Playwright 6/6 pass against the real backend and engine. Backend 28/28.
 
 Not run: clang-tidy, Docker Compose, the frontend image, CI on GitHub.

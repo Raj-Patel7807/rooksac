@@ -57,6 +57,7 @@ npm run lint
 npx tsc -b
 npm test
 npm run build
+npm run e2e          # Playwright against the real backend and engine (see docs/frontend/README.md)
 ```
 
 `VITE_API_BASE_URL` / `VITE_WS_BASE_URL` set the backend URLs when the frontend is hosted separately; unset, the Vite proxy forwards to `127.0.0.1:8000` (see `app/frontend/.env.example`).

@@ -24,7 +24,7 @@ This document defines the environment variables schema for RookSac deployment.
 | Variable Name       | Description                                              | Status           | Classification | Production Example                     |
 | :------------------ | :------------------------------------------------------- | :--------------- | :------------- | :------------------------------------- |
 | `VITE_API_BASE_URL` | Base URL for backend REST API endpoints                  | Required in Prod | Public         | `https://rooksac-api.onrender.com/api/v1` |
-| `VITE_WS_BASE_URL`  | Base URL for backend WebSocket telemetry                 | Optional         | Public         | `wss://rooksac-api.onrender.com/ws`   |
+| `VITE_WS_BASE_URL`  | Complete live-analysis WebSocket URL (derived from `VITE_API_BASE_URL` when unset) | Optional | Public | `wss://rooksac-api.onrender.com/api/v1/ws/analysis` |
 
 ### Secret Management Rules
 
