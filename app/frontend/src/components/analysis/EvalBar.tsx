@@ -23,10 +23,10 @@ export const EvalBar: React.FC<EvalBarProps> = ({ score, orientation = "white" }
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={whiteShare}
-            className={`relative flex w-6 shrink-0 self-stretch overflow-hidden rounded-sm border border-stone-700 bg-stone-950 ${whiteOnBottom ? "flex-col-reverse" : "flex-col"}`}
+            className={`relative flex w-6 shrink-0 self-stretch overflow-hidden rounded-sm border border-line bg-neutral-800 ${whiteOnBottom ? "flex-col-reverse" : "flex-col"}`}
         >
-            <div className="w-full bg-stone-200 transition-[height] duration-300" style={{ height: `${whiteShare}%` }} />
-            <span className="absolute inset-x-0 top-1/2 -translate-y-1/2 text-center font-mono text-[10px] font-semibold text-amber-300 mix-blend-difference">
+            <div className="w-full bg-neutral-100 transition-[height] duration-300" style={{ height: `${whiteShare}%` }} />
+            <span className="absolute inset-x-0 top-1/2 -translate-y-1/2 text-center font-mono text-[10px] font-semibold text-accent mix-blend-difference">
                 {text}
             </span>
         </div>

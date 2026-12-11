@@ -1,17 +1,96 @@
 @import "tailwindcss";
 
-:root {
+/*
+ * RookSac design tokens. Components use only these names (bg-surface, text-muted,
+ * border-line, bg-accent, ...), so the dark and light themes are defined in one place.
+ * Dark is the default; [data-theme="light"] on <html> switches every token.
+ */
+@theme inline {
+    --color-bg: var(--rs-bg);
+    --color-surface: var(--rs-surface);
+    --color-raised: var(--rs-raised);
+    --color-line: var(--rs-line);
+    --color-fg: var(--rs-fg);
+    --color-muted: var(--rs-muted);
+    --color-subtle: var(--rs-subtle);
+    --color-accent: var(--rs-accent);
+    --color-accent-strong: var(--rs-accent-strong);
+    --color-on-accent: var(--rs-on-accent);
+    --color-danger: var(--rs-danger);
+    --color-success: var(--rs-success);
+    --color-info: var(--rs-info);
+
+    --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+    --font-display: "Inter Tight", "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+
+    --radius-card: 0.75rem;
+    --radius-control: 0.5rem;
+    --shadow-card: 0 1px 0 var(--rs-shadow-edge), 0 8px 24px -12px var(--rs-shadow);
+    --shadow-board: 0 18px 40px -18px var(--rs-shadow);
+}
+
+:root,
+[data-theme="dark"] {
     color-scheme: dark;
+    --rs-bg: #0f1012;
+    --rs-surface: #17191c;
+    --rs-raised: #202329;
+    --rs-line: #2b2f36;
+    --rs-fg: #eceae5;
+    --rs-muted: #a7a49c;
+    --rs-subtle: #74726c;
+    --rs-accent: #e2b04a;
+    --rs-accent-strong: #f0c566;
+    --rs-on-accent: #1c1504;
+    --rs-danger: #f07a6e;
+    --rs-success: #6fcf8f;
+    --rs-info: #7fb2ff;
+    --rs-shadow: rgb(0 0 0 / 0.6);
+    --rs-shadow-edge: rgb(255 255 255 / 0.03);
+}
+
+[data-theme="light"] {
+    color-scheme: light;
+    --rs-bg: #f5f3ee;
+    --rs-surface: #ffffff;
+    --rs-raised: #efebe3;
+    --rs-line: #ddd8cd;
+    --rs-fg: #1b1c1f;
+    --rs-muted: #5c5a55;
+    --rs-subtle: #8b8882;
+    --rs-accent: #a8761c;
+    --rs-accent-strong: #8c6112;
+    --rs-on-accent: #ffffff;
+    --rs-danger: #b93a2e;
+    --rs-success: #2c7d48;
+    --rs-info: #2f6bd1;
+    --rs-shadow: rgb(40 30 10 / 0.22);
+    --rs-shadow-edge: rgb(0 0 0 / 0.04);
 }
 
 body {
     margin: 0;
-    background-color: #0c0a09;
-    color: #f5f5f4;
-    font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+    background-color: var(--rs-bg);
+    color: var(--rs-fg);
+    font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
 }
 
 button {
     cursor: pointer;
+}
+
+:focus-visible {
+    outline: 2px solid var(--rs-accent);
+    outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+    }
 }

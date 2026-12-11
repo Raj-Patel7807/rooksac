@@ -44,8 +44,8 @@ export const MoveList: React.FC<MoveListProps> = ({ moves, viewPly = moves.lengt
                 type="button"
                 onClick={() => go(ply)}
                 aria-current={active ? "step" : undefined}
-                className={`rounded px-1.5 py-0.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 ${
-                    active ? "bg-stone-700 font-semibold text-stone-50" : "text-stone-300 hover:bg-stone-800"
+                className={`rounded px-1.5 py-0.5 text-left ${
+                    active ? "bg-line font-semibold text-fg" : "text-muted hover:bg-raised"
                 }`}
             >
                 {moves[index]}
@@ -54,7 +54,7 @@ export const MoveList: React.FC<MoveListProps> = ({ moves, viewPly = moves.lengt
     };
 
     return (
-        <section aria-label="Moves" className="flex flex-col rounded-lg border border-stone-800 bg-stone-900">
+        <section aria-label="Moves" className="flex flex-col rounded-card border border-line bg-surface">
             <div
                 className="h-48 overflow-y-auto p-2 font-mono text-sm lg:h-64"
                 tabIndex={0}
@@ -62,12 +62,12 @@ export const MoveList: React.FC<MoveListProps> = ({ moves, viewPly = moves.lengt
                 aria-label="Move list, use arrow keys to step through the game"
             >
                 {rows.length === 0 ? (
-                    <p className="py-6 text-center text-sm text-stone-500">No moves yet</p>
+                    <p className="py-6 text-center text-sm text-subtle">No moves yet</p>
                 ) : (
                     <ol className="grid grid-cols-[2.5rem_1fr_1fr] gap-y-0.5">
                         {rows.map((row) => (
                             <li key={row.num} className="contents">
-                                <span className="py-0.5 text-stone-500">{row.num}.</span>
+                                <span className="py-0.5 text-subtle">{row.num}.</span>
                                 {cell(row.white)}
                                 {row.black !== null ? cell(row.black) : <span />}
                             </li>
@@ -76,7 +76,7 @@ export const MoveList: React.FC<MoveListProps> = ({ moves, viewPly = moves.lengt
                 )}
             </div>
             {onViewPly && (
-                <div className="flex justify-center gap-1 border-t border-stone-800 p-1.5">
+                <div className="flex justify-center gap-1 border-t border-line p-1.5">
                     <Button variant="ghost" size="sm" aria-label="First position" onClick={() => go(0)} disabled={viewPly === 0}>
                         <ChevronFirst size={16} />
                     </Button>

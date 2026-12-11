@@ -6,10 +6,10 @@ export interface ButtonProps extends React.ComponentProps<"button"> {
 }
 
 const VARIANTS = {
-    primary: "bg-amber-400 text-stone-950 hover:bg-amber-300",
-    secondary: "bg-stone-800 text-stone-100 hover:bg-stone-700 border border-stone-700",
-    danger: "bg-stone-800 text-red-300 hover:bg-red-950 border border-stone-700 hover:border-red-800",
-    ghost: "text-stone-300 hover:bg-stone-800 hover:text-stone-50",
+    primary: "bg-accent text-on-accent hover:bg-accent-strong",
+    secondary: "bg-raised text-fg hover:bg-line border border-line",
+    danger: "bg-raised text-danger hover:bg-danger/15 border border-line hover:border-danger/60",
+    ghost: "text-muted hover:bg-raised hover:text-fg",
 };
 
 const SIZES = {
@@ -27,7 +27,7 @@ export const Button: React.FC<ButtonProps> = ({
 }) => (
     <button
         type={type}
-        className={`inline-flex items-center justify-center rounded-md font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 focus-visible:ring-offset-2 focus-visible:ring-offset-stone-950 disabled:opacity-40 disabled:cursor-not-allowed ${VARIANTS[variant]} ${SIZES[size]} ${className}`}
+        className={`inline-flex items-center justify-center rounded-control font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${VARIANTS[variant]} ${SIZES[size]} ${className}`}
         {...props}
     >
         {children}

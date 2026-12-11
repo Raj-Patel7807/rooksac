@@ -20,7 +20,7 @@ export const MoveInput: React.FC<MoveInputProps> = ({ onSubmit, disabled = false
 
     return (
         <form onSubmit={submit} className="flex flex-col gap-1">
-            <label htmlFor="move-input" className="text-xs text-stone-400">
+            <label htmlFor="move-input" className="text-xs text-muted">
                 Type a move (e.g. e4, Nf3, e7e8q)
             </label>
             <div className="flex gap-2">
@@ -33,18 +33,18 @@ export const MoveInput: React.FC<MoveInputProps> = ({ onSubmit, disabled = false
                     spellCheck={false}
                     aria-invalid={error !== null}
                     aria-describedby={error ? "move-input-error" : undefined}
-                    className="h-9 min-w-0 flex-1 rounded-md border border-stone-700 bg-stone-950 px-2.5 font-mono text-sm text-stone-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 disabled:opacity-50"
+                    className="h-9 min-w-0 flex-1 rounded-control border border-line bg-bg px-2.5 font-mono text-sm text-fg disabled:opacity-50"
                 />
                 <button
                     type="submit"
                     disabled={disabled}
-                    className="h-9 rounded-md bg-stone-800 px-3 text-sm text-stone-100 hover:bg-stone-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 disabled:opacity-40"
+                    className="h-9 rounded-control bg-raised px-3 text-sm text-fg hover:bg-line disabled:opacity-40"
                 >
                     Play
                 </button>
             </div>
             {error && (
-                <p id="move-input-error" role="alert" className="text-xs text-red-300">
+                <p id="move-input-error" role="alert" className="text-xs text-danger">
                     {error}
                 </p>
             )}

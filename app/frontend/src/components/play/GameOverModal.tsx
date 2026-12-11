@@ -27,12 +27,12 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({ isOpen, title, rea
                 aria-modal="true"
                 aria-labelledby="game-over-title"
                 aria-describedby="game-over-reason"
-                className="w-full max-w-xs rounded-lg border border-stone-700 bg-stone-900 p-6 text-center shadow-2xl"
+                className="w-full max-w-xs rounded-card border border-line bg-surface p-6 text-center shadow-2xl"
             >
-                <h2 id="game-over-title" className="text-xl font-semibold text-stone-50">
+                <h2 id="game-over-title" className="text-xl font-semibold text-fg">
                     {title}
                 </h2>
-                <p id="game-over-reason" className="mt-1 text-sm text-stone-400">
+                <p id="game-over-reason" className="mt-1 text-sm text-muted">
                     {reason}
                 </p>
                 <div className="mt-6 flex flex-col gap-2">
