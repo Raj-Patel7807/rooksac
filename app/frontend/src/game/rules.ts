@@ -115,12 +115,48 @@ export function uciLineToSan(fen: string, line: string[]): string[] {
     return san;
 }
 
-/** Builds a PGN with standard headers for a game given as SAN moves. */
-export function buildPgn(sanMoves: string[], headers: Record<string, string>): string {
-    const chess = new Chess();
+export const START_FEN = new Chess().fen();
+
+/** Builds a PGN with standard headers for a game given as SAN moves from `startFen`. */
+export function buildPgn(sanMoves: string[], headers: Record<string, string>, startFen: string = START_FEN): string {
+    const chess = new Chess(startFen);
     for (const san of sanMoves) chess.move(san);
     for (const [key, value] of Object.entries(headers)) chess.setHeader(key, value);
+    if (startFen !== START_FEN) {
+        chess.setHeader("SetUp", "1");
+        chess.setHeader("FEN", startFen);
+    }
     return chess.pgn();
+}
+
+/** A game's starting point: a position and the moves already played from it. */
+export interface StartPosition {
+    startFen: string;
+    moves: string[];
+}
+
+/**
+ * Reads a FEN or a PGN typed or pasted by the user. A PGN keeps its moves (and its FEN
+ * header, if any), so a game can continue from its last position.
+ */
+export function parseStartPosition(text: string): StartPosition | { error: string } {
+    const trimmed = text.trim();
+    if (!trimmed) return { error: "Paste a FEN or a PGN." };
+    try {
+        const chess = new Chess(trimmed);
+        if (chess.isGameOver()) return { error: "The game is already over in that position." };
+        return { startFen: chess.fen(), moves: [] };
+    } catch {
+        // Not a FEN; try PGN.
+    }
+    const chess = new Chess();
+    try {
+        chess.loadPgn(trimmed);
+    } catch (err) {
+        return { error: err instanceof Error ? `Not a valid FEN or PGN: ${err.message}` : "Not a valid FEN or PGN." };
+    }
+    if (chess.isGameOver()) return { error: "The game is already over in that position." };
+    return { startFen: chess.getHeaders().FEN ?? START_FEN, moves: chess.history() };
 }
 
 /** Today's date in PGN format (YYYY.MM.DD). */

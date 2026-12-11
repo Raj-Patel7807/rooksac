@@ -1,5 +1,5 @@
 /**
- * Game controller for the Play screen. chess.js is the client-side rule authority; the
+ * Game controller for the Play page. chess.js is the client-side rule authority; the
  * native engine (through the backend) only chooses engine moves.
  *
  * Engine replies are tagged with a game number and the position they answer, so a reply
@@ -12,11 +12,12 @@ import { apiClient } from "../api/client";
 import type { AnalysisResponse } from "../api/types";
 import { createClock, flaggedSide, pressClock, remainingMs, startClock, stopClock } from "./clock";
 import type { ClockState } from "./clock";
-import { engineMoveRequest } from "./engine";
-import { positionResult, timeoutResult } from "./rules";
-import type { GameResult } from "./rules";
-
-const START_FEN = new Chess().fen();
+import { engineAcceptsDraw, engineMoveRequest } from "./engine";
+import type { EngineOptions } from "./engine";
+import { resolvePremove } from "./premove";
+import type { Premove } from "./premove";
+import { START_FEN, positionResult, timeoutResult } from "./rules";
+import type { GameResult, StartPosition } from "./rules";
 
 export type GameMode = "engine" | "local";
 
@@ -32,7 +33,12 @@ export interface GameConfig {
     level: number;
     /** null for an untimed game. */
     timeControl: TimeControl | null;
+    engine: EngineOptions;
+    /** Where the game starts; moves already in it count as played. */
+    start: StartPosition;
 }
+
+export const STANDARD_START: StartPosition = { startFen: START_FEN, moves: [] };
 
 export type EngineStatus = { state: "idle" } | { state: "thinking" } | { state: "error"; message: string };
 
@@ -45,18 +51,29 @@ interface GameSnapshot {
     result: GameResult | null;
 }
 
+function gameFrom(start: StartPosition): Chess {
+    const chess = new Chess(start.startFen);
+    for (const san of start.moves) chess.move(san);
+    return chess;
+}
+
+function snapshotOf(chess: Chess, startFen: string, result: GameResult | null): GameSnapshot {
+    const moves = chess.history({ verbose: true });
+    return { moves, fens: [startFen, ...moves.map((m) => m.after)], result };
+}
+
 export function usePlayGame(initial: GameConfig) {
     const [config, setConfig] = useState<GameConfig>(initial);
-    const chessRef = useRef(new Chess());
-    const [snapshot, setSnapshot] = useState<GameSnapshot>(() => ({
-        moves: [],
-        fens: [START_FEN],
-        result: null,
-    }));
+    const [firstGame] = useState(() => gameFrom(initial.start));
+    const chessRef = useRef(firstGame);
+    const startFenRef = useRef(initial.start.startFen);
+    const [snapshot, setSnapshot] = useState<GameSnapshot>(() => snapshotOf(firstGame, initial.start.startFen, null));
     const [clock, setClock] = useState<ClockState | null>(() => makeClock(initial));
     const [now, setNow] = useState(() => Date.now());
     const [engine, setEngine] = useState<EngineStatus>({ state: "idle" });
     const [lastEngineInfo, setLastEngineInfo] = useState<AnalysisResponse | null>(null);
+    const [premove, setPremove] = useState<Premove | null>(null);
+    const [premoveNotice, setPremoveNotice] = useState<string | null>(null);
     const gameNumber = useRef(0);
     const abortRef = useRef<AbortController | null>(null);
 
@@ -68,15 +85,7 @@ export function usePlayGame(initial: GameConfig) {
     }, [clock, snapshot]);
 
     const publish = useCallback((result: GameResult | null) => {
-        const chess = chessRef.current;
-        const moves = chess.history({ verbose: true });
-        const replay = new Chess();
-        const fens = [replay.fen()];
-        for (const move of moves) {
-            replay.move(move.san);
-            fens.push(replay.fen());
-        }
-        const next = { moves, fens, result };
+        const next = snapshotOf(chessRef.current, startFenRef.current, result);
         snapshotRef.current = next;
         setSnapshot(next);
     }, []);
@@ -85,6 +94,7 @@ export function usePlayGame(initial: GameConfig) {
         (result: GameResult) => {
             abortRef.current?.abort();
             setEngine({ state: "idle" });
+            setPremove(null);
             setClock((c) => (c ? stopClock(c, Date.now()) : c));
             publish(result);
         },
@@ -106,7 +116,7 @@ export function usePlayGame(initial: GameConfig) {
             setClock((c) => {
                 if (!c) return c;
                 if (result) return stopClock(c, at);
-                // The first move of each side does not consume time; the clock starts after White's first move.
+                // Each side's first move is free; the clock starts after the first move.
                 return c.running === null ? startClock(c, chess.turn(), at) : pressClock(c, mover, at);
             });
             publish(result);
@@ -130,6 +140,7 @@ export function usePlayGame(initial: GameConfig) {
             const candidates = chess.moves({ verbose: true }).filter((m) => m.from === from && m.to === to);
             if (candidates.length === 0) return "illegal";
             if (!promotion && candidates.some((m) => m.promotion)) return "needs-promotion";
+            setPremove(null);
             return applyMove(from, to, promotion) ? "moved" : "illegal";
         },
         [applyMove, engine.state, isHumanTurn],
@@ -147,7 +158,7 @@ export function usePlayGame(initial: GameConfig) {
         setEngine({ state: "thinking" });
         try {
             const reply = await apiClient.requestAnalysis(
-                engineMoveRequest(fen, config.level, remaining, c?.incrementMs ?? 0),
+                engineMoveRequest(fen, config.level, remaining, c?.incrementMs ?? 0, config.engine),
                 controller.signal,
             );
             // Discard replies for a different game or position.
@@ -163,7 +174,7 @@ export function usePlayGame(initial: GameConfig) {
             if (controller.signal.aborted || game !== gameNumber.current) return;
             setEngine({ state: "error", message: err instanceof Error ? err.message : "Engine request failed." });
         }
-    }, [applyMove, config.level]);
+    }, [applyMove, config.level, config.engine]);
 
     // Ask the engine to move whenever it is its turn.
     const position = snapshot.fens[snapshot.fens.length - 1];
@@ -173,6 +184,21 @@ export function usePlayGame(initial: GameConfig) {
         if (chess.turn() === config.humanColor) return;
         void requestEngineMove();
     }, [config.mode, config.humanColor, position, snapshot.result, engine.state, requestEngineMove]);
+
+    // Play a queued premove as soon as it is the player's turn, if it is legal there.
+    useEffect(() => {
+        if (!premove || config.mode !== "engine" || snapshot.result || engine.state !== "idle") return;
+        const chess = chessRef.current;
+        if (chess.turn() !== config.humanColor) return;
+        setPremove(null);
+        const move = resolvePremove(chess.fen(), premove);
+        if (move) {
+            applyMove(move.from, move.to, move.promotion);
+            setPremoveNotice(null);
+        } else {
+            setPremoveNotice(`Premove ${premove.from}-${premove.to} was not legal in the new position and was cancelled.`);
+        }
+    }, [premove, position, config.mode, config.humanColor, snapshot.result, engine.state, applyMove]);
 
     // Clock display tick and flag-fall detection.
     useEffect(() => {
@@ -190,19 +216,21 @@ export function usePlayGame(initial: GameConfig) {
     // Abort an in-flight engine request when the component unmounts.
     useEffect(() => () => abortRef.current?.abort(), []);
 
-    const newGame = useCallback(
-        (next: GameConfig) => {
-            gameNumber.current += 1;
-            abortRef.current?.abort();
-            chessRef.current = new Chess();
-            setConfig(next);
-            setClock(makeClock(next));
-            setEngine({ state: "idle" });
-            setLastEngineInfo(null);
-            setSnapshot({ moves: [], fens: [START_FEN], result: null });
-        },
-        [],
-    );
+    const newGame = useCallback((next: GameConfig) => {
+        gameNumber.current += 1;
+        abortRef.current?.abort();
+        chessRef.current = gameFrom(next.start);
+        startFenRef.current = next.start.startFen;
+        setConfig(next);
+        setClock(makeClock(next));
+        setEngine({ state: "idle" });
+        setLastEngineInfo(null);
+        setPremove(null);
+        setPremoveNotice(null);
+        const fresh = snapshotOf(chessRef.current, next.start.startFen, positionResult(chessRef.current));
+        snapshotRef.current = fresh;
+        setSnapshot(fresh);
+    }, []);
 
     const resign = useCallback(() => {
         if (snapshotRef.current.result) return;
@@ -210,32 +238,41 @@ export function usePlayGame(initial: GameConfig) {
         finish({ winner: loser === "w" ? "b" : "w", reason: `${loser === "w" ? "White" : "Black"} resigned` });
     }, [config, finish]);
 
-    /** Draw by agreement; only offered in local games, where both players are present. */
-    const agreeDraw = useCallback(() => {
-        if (snapshotRef.current.result || config.mode !== "local") return;
+    /**
+     * Draw by agreement. In local games both players are present, so it is agreed at once.
+     * Against the engine it is accepted only if the engine's own last search judged its
+     * position clearly worse. Returns whether the game ended.
+     */
+    const offerDraw = useCallback((): boolean => {
+        if (snapshotRef.current.result || engine.state === "thinking") return false;
+        if (config.mode === "engine" && !engineAcceptsDraw(lastEngineInfo)) return false;
         finish({ winner: null, reason: "Draw agreed" });
-    }, [config.mode, finish]);
+        return true;
+    }, [config.mode, engine.state, lastEngineInfo, finish]);
 
     /** Takes back the last full move in untimed engine games, or the last move in untimed local games. */
-    const canTakeBack =
-        !snapshot.result && config.timeControl === null && engine.state !== "thinking" && snapshot.moves.length > 0;
+    const playedHere = snapshot.moves.length - config.start.moves.length;
+    const canTakeBack = !snapshot.result && config.timeControl === null && engine.state !== "thinking" && playedHere > 0;
     const takeBack = useCallback(() => {
         if (!canTakeBack) return;
         const chess = chessRef.current;
         gameNumber.current += 1; // invalidate any engine reply
         chess.undo();
-        if (config.mode === "engine" && chess.turn() !== config.humanColor && chess.history().length > 0) chess.undo();
+        if (config.mode === "engine" && chess.turn() !== config.humanColor && chess.history().length > config.start.moves.length) {
+            chess.undo();
+        }
         setEngine({ state: "idle" });
+        setPremove(null);
         publish(null);
     }, [canTakeBack, config, publish]);
 
     const retryEngine = useCallback(() => setEngine({ state: "idle" }), []);
+    const cancelPremove = useCallback(() => setPremove(null), []);
 
     /** Legal destination squares for the piece on `square` (for move hints). */
     const legalTargets = useCallback((square: string): string[] => {
-        const chess = chessRef.current;
         try {
-            return chess.moves({ square: square as never, verbose: true }).map((m) => m.to);
+            return chessRef.current.moves({ square: square as never, verbose: true }).map((m) => m.to);
         } catch {
             return [];
         }
@@ -249,6 +286,7 @@ export function usePlayGame(initial: GameConfig) {
     return {
         config,
         fen: position,
+        startFen: config.start.startFen,
         turn,
         currentGame,
         legalTargets,
@@ -260,10 +298,16 @@ export function usePlayGame(initial: GameConfig) {
         engine,
         lastEngineInfo,
         isHumanTurn: !snapshot.result && isHumanTurn(turn) && engine.state !== "thinking",
+        /** Premoves are possible while the engine is to move in an engine game. */
+        canPremove: !snapshot.result && config.mode === "engine" && turn !== config.humanColor,
+        premove,
+        premoveNotice,
+        queuePremove: setPremove,
+        cancelPremove,
         tryMove,
         newGame,
         resign,
-        agreeDraw,
+        offerDraw,
         takeBack,
         canTakeBack,
         retryEngine,

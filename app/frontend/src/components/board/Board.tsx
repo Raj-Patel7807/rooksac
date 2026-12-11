@@ -1,69 +1,152 @@
-import React from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { Chessboard } from "react-chessboard";
 import type { PieceDropHandlerArgs } from "react-chessboard";
-import type { BoardTheme } from "../../api/types";
+import { ANIMATION_MS, BOARD_THEMES } from "../../settings";
+import type { AnimationSpeed, BoardTheme, PieceSet } from "../../settings";
+import { colorForModifiers, markColor, toggleArrow, toggleSquare } from "../../game/annotations";
+import type { Annotations, MarkColor } from "../../game/annotations";
+import { piecesFor } from "./pieces";
 import { squareStyles } from "./squareStyles";
 import type { BoardHighlights } from "./squareStyles";
+
+/** How the board looks; comes from the user's settings. */
+export interface BoardLook {
+    boardTheme: BoardTheme;
+    highlightLastMove: boolean;
+    pieceSet: PieceSet;
+    showCoordinates: boolean;
+    animation: AnimationSpeed;
+}
+
+export interface BoardArrow {
+    from: string;
+    to: string;
+    /** CSS colour. */
+    color: string;
+}
 
 export interface BoardProps {
     /** Unique per page: react-chessboard finds squares by element id, so two boards must not share one. */
     id: string;
+    label: string;
     fen: string;
     orientation?: "white" | "black";
-    theme?: BoardTheme;
-    showCoordinates?: boolean;
-    /** Colour whose pieces may be dragged, or null to disable dragging. */
-    draggableColor?: "w" | "b" | null;
+    look: BoardLook;
+    /** Whether the piece of `color` on `square` may be dragged. */
+    canDrag?: (color: "w" | "b", square: string) => boolean;
     onPieceDrop?: (from: string, to: string) => boolean;
     onSquareClick?: (square: string) => void;
     highlights?: BoardHighlights;
-    /** Arrow for a suggested move, e.g. the engine's best move in analysis. */
-    arrow?: { from: string; to: string } | null;
-    label: string;
+    /** User annotations; drawing is enabled when onAnnotationsChange is given. */
+    annotations?: Annotations;
+    onAnnotationsChange?: (next: Annotations) => void;
+    /** Left clicks clear the annotations (as in live play). */
+    clearAnnotationsOnLeftClick?: boolean;
+    /** Called on a right click before annotating; return true to consume it (e.g. to cancel a premove). */
+    onRightClick?: () => boolean;
+    /** Touch alternative to the right button: taps annotate in this colour instead of moving. */
+    annotateColor?: MarkColor | null;
+    /** Arrows that are not user annotations, such as the engine's best move. */
+    extraArrows?: BoardArrow[];
 }
-
-const THEMES: Record<BoardTheme, { light: string; dark: string }> = {
-    green: { light: "#e9edcc", dark: "#6f8f4e" },
-    wood: { light: "#ecd3ad", dark: "#a77b4f" },
-    slate: { light: "#dfe4ea", dark: "#7d8fa3" },
-};
 
 /** Responsive chessboard: it fills its container's width and stays square. */
 export const Board: React.FC<BoardProps> = ({
     id,
+    label,
     fen,
     orientation = "white",
-    theme = "green",
-    showCoordinates = true,
-    draggableColor = null,
+    look,
+    canDrag,
     onPieceDrop,
     onSquareClick,
     highlights = {},
-    arrow = null,
-    label,
+    annotations,
+    onAnnotationsChange,
+    clearAnnotationsOnLeftClick = false,
+    onRightClick,
+    annotateColor = null,
+    extraArrows = [],
 }) => {
-    const colors = THEMES[theme] ?? THEMES.green;
+    const theme = BOARD_THEMES.find((t) => t.id === look.boardTheme) ?? BOARD_THEMES[0];
+    const pieces = useMemo(() => piecesFor(look.pieceSet), [look.pieceSet]);
+    const rightStart = useRef<{ square: string; color: MarkColor } | null>(null);
+    const [tapStart, setTapStart] = useState<string | null>(null);
+
+    const annotate = onAnnotationsChange && annotations ? { annotations, change: onAnnotationsChange } : null;
+
+    const mark = (from: string, to: string, color: MarkColor) => {
+        if (!annotate) return;
+        annotate.change(from === to ? toggleSquare(annotate.annotations, from, color) : toggleArrow(annotate.annotations, from, to, color));
+    };
+
+    const handleClick = (square: string) => {
+        if (annotate && annotateColor) {
+            if (tapStart === null) {
+                setTapStart(square);
+            } else {
+                mark(tapStart, square, annotateColor);
+                setTapStart(null);
+            }
+            return;
+        }
+        onSquareClick?.(square);
+    };
+
     const handleDrop = ({ sourceSquare, targetSquare }: PieceDropHandlerArgs): boolean =>
         Boolean(targetSquare && onPieceDrop?.(sourceSquare, targetSquare));
 
+    const arrows = [
+        ...(annotate?.annotations.arrows ?? []).map((a) => ({ startSquare: a.from, endSquare: a.to, color: markColor(a.color).arrow })),
+        ...extraArrows.map((a) => ({ startSquare: a.from, endSquare: a.to, color: a.color })),
+    ];
+    const styles = squareStyles({
+        ...highlights,
+        marks: annotate?.annotations.squares ?? [],
+        selected: tapStart ?? highlights.selected,
+    });
+
     return (
-        <div className="w-full aspect-square rounded-md overflow-hidden shadow-lg" role="group" aria-label={label}>
+        <div
+            className="aspect-square w-full overflow-hidden rounded-md shadow-board"
+            role="group"
+            aria-label={label}
+            data-annotating={annotateColor ? "true" : undefined}
+        >
             <Chessboard
                 options={{
                     id,
                     position: fen,
                     boardOrientation: orientation,
-                    showNotation: showCoordinates,
-                    allowDragging: draggableColor !== null,
-                    canDragPiece: ({ piece }) => draggableColor !== null && piece.pieceType[0] === draggableColor,
+                    pieces,
+                    showNotation: look.showCoordinates,
+                    showAnimations: look.animation !== "off",
+                    animationDurationInMs: ANIMATION_MS[look.animation],
+                    allowDragging: Boolean(canDrag) && !annotateColor,
+                    canDragPiece: ({ piece, square }) => Boolean(canDrag && square && canDrag(piece.pieceType[0] as "w" | "b", square)),
                     onPieceDrop: handleDrop,
-                    onSquareClick: onSquareClick ? ({ square }) => onSquareClick(square) : undefined,
-                    squareStyles: squareStyles(highlights),
-                    darkSquareStyle: { backgroundColor: colors.dark },
-                    lightSquareStyle: { backgroundColor: colors.light },
-                    arrows: arrow ? [{ startSquare: arrow.from, endSquare: arrow.to, color: "rgba(56, 132, 255, 0.8)" }] : [],
+                    onSquareClick: ({ square }) => handleClick(square),
+                    onSquareMouseDown: ({ square }, e) => {
+                        if (e.button === 2) {
+                            rightStart.current = { square, color: colorForModifiers(e) };
+                        } else if (e.button === 0 && clearAnnotationsOnLeftClick && annotate && !annotateColor) {
+                            if (annotate.annotations.arrows.length || annotate.annotations.squares.length) {
+                                annotate.change({ arrows: [], squares: [] });
+                            }
+                        }
+                    },
+                    onSquareMouseUp: ({ square }, e) => {
+                        if (e.button !== 2) return;
+                        const start = rightStart.current;
+                        rightStart.current = null;
+                        if (onRightClick?.()) return;
+                        if (start) mark(start.square, square, start.color);
+                    },
+                    squareStyles: styles,
+                    darkSquareStyle: { backgroundColor: theme.dark },
+                    lightSquareStyle: { backgroundColor: theme.light },
+                    arrows,
                     allowDrawingArrows: false,
-                    animationDurationInMs: 150,
                 }}
             />
         </div>

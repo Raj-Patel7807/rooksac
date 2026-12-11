@@ -79,9 +79,18 @@ describe("engine helpers", () => {
     it("maps levels to depth and limits time when the clock is low", () => {
         expect(levelDepth(1)).toBe(1);
         expect(levelDepth(99)).toBe(levelDepth(3));
-        expect(engineMoveRequest("fen", 5, null, 0)).toEqual({ fen: "fen", depth: 8 });
-        expect(engineMoveRequest("fen", 5, 300_000, 0)).toEqual({ fen: "fen", depth: 8 });
-        expect(engineMoveRequest("fen", 5, 15_000, 1_000)).toEqual({ fen: "fen", depth: 8, movetime_ms: 1300 });
+        const classical = { eval_mode: "Classical", use_policy: false };
+        expect(engineMoveRequest("fen", 5, null, 0)).toEqual({ fen: "fen", depth: 8, ...classical });
+        expect(engineMoveRequest("fen", 5, 300_000, 0)).toEqual({ fen: "fen", depth: 8, movetime_ms: 10_000, ...classical });
+        expect(engineMoveRequest("fen", 5, 15_000, 1_000)).toEqual({ fen: "fen", depth: 8, movetime_ms: 1300, ...classical });
+        expect(engineMoveRequest("fen", 5, 100, 0).movetime_ms).toBe(10);
+        expect(engineMoveRequest("fen", 3, null, 0, { evalMode: "Hybrid", neuralWeight: 30, usePolicy: true })).toEqual({
+            fen: "fen",
+            depth: 4,
+            eval_mode: "Hybrid",
+            neural_weight: 30,
+            use_policy: true,
+        });
     });
 
     it("converts side-to-move scores to White's view", () => {

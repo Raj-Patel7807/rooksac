@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { PlayScreen } from "../components/play/PlayScreen";
-import { DEFAULT_SETTINGS } from "../api/types";
+import { DEFAULT_SETTINGS } from "../settings";
 
 // react-chessboard needs real layout, which jsdom lacks; moves are entered through the
 // typed-move input here. The Playwright tests cover the real board.
@@ -48,7 +48,7 @@ describe("play flow", () => {
         typeMove("e4");
         await waitFor(() => expect(screen.getByText("e5")).toBeInTheDocument());
         const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
-        expect(body).toEqual({ fen: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1", depth: 4 });
+        expect(body).toEqual({ fen: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1", depth: 4, eval_mode: "Classical", use_policy: false });
         fireEvent.click(screen.getByRole("button", { name: /Resign/ }));
         expect(screen.getByRole("dialog", { name: "RookSac won" })).toHaveTextContent("White resigned");
         fireEvent.click(screen.getByRole("button", { name: "Review game" }));
