@@ -8,6 +8,45 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+Product upgrade on `feat/endgame`. The findings that drove it are in
+[docs/PRODUCT_AUDIT.md](docs/PRODUCT_AUDIT.md).
+
+### Engine
+
+- `info string model error: <reason>` on stdout when a model cannot be loaded (including a missing
+  configured path), and `info string evalstats mode … value_evals … policy_evals …` before every
+  `bestmove`, so the mode actually used is always visible.
+- Hybrid with `NeuralWeight 0` skips the network; weight 100 runs Neural only.
+
+### Backend
+
+- `eval_mode`, `neural_weight` and `use_policy` per request (REST and WebSocket); 409 when a
+  request needs a model that is not loaded. Results report the mode used and network call counts.
+- `/health` reports model readiness, load errors, model size, available modes and fallback.
+- Settings validated at startup. PGN import reports the correct move count.
+
+### Docker
+
+- Optional model directory mounted read-only; mode, weight, policy and model path set from the
+  environment. Backend port published on 127.0.0.1 only; the rate limit sees real client
+  addresses through the frontend proxy. `make docker-health`.
+
+### Frontend
+
+- Branding, a dark-first design system with a light theme, and real page addresses: Home, Play,
+  Analysis, Learn, Games, Settings, About and a 404 page.
+- Board: seven colour themes, three piece sets, animation speed, premoves, right-click arrows and
+  square marks (with a tap mode for touch screens), fullscreen.
+- Play: evaluation mode choice, draw offers, start from FEN or PGN, copy FEN/PGN, PGN download,
+  per-move time caps in timed games.
+- Analysis: mode used, network calls, speed and time; best-move arrow; whole-game evaluation graph.
+- Learn: five tactics exercises. About: live server and model status.
+
+### ML
+
+- Three-epoch run on the same data: legal top-1 30.4% (was 25.5%), value MSE 0.863 (was 0.868).
+  Hybrid with it scored 27.5% against Classical over 20 games, so Classical stays the default.
+
 ---
 
 ## [1.0.0-rc.1] — 2026-12-11

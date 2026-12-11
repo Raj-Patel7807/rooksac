@@ -23,8 +23,8 @@ export const PromotionDialog: React.FC<PromotionDialogProps> = ({ isOpen, color,
 
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onKeyDown={(e) => e.key === "Escape" && onCancel()}>
-            <div role="dialog" aria-modal="true" aria-label="Pawn Promotion" className="rounded-lg border border-stone-700 bg-stone-900 p-5 text-center shadow-xl">
-                <h2 className="mb-4 text-base font-semibold text-stone-50">Promote pawn to</h2>
+            <div role="dialog" aria-modal="true" aria-label="Pawn Promotion" className="rounded-card border border-line bg-surface p-5 text-center shadow-xl">
+                <h2 className="mb-4 text-base font-semibold text-fg">Promote pawn to</h2>
                 <div className="flex gap-2">
                     {pieces.map((p, i) => (
                         <button
@@ -33,13 +33,13 @@ export const PromotionDialog: React.FC<PromotionDialogProps> = ({ isOpen, color,
                             type="button"
                             onClick={() => onSelect(p.type)}
                             aria-label={`Promote to ${p.label}`}
-                            className="h-16 w-16 rounded-md border border-stone-700 bg-stone-800 text-4xl text-stone-50 hover:border-amber-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+                            className="h-16 w-16 rounded-control border border-line bg-raised text-4xl text-fg hover:border-accent"
                         >
                             {p.symbol}
                         </button>
                     ))}
                 </div>
-                <button type="button" onClick={onCancel} className="mt-4 text-sm text-stone-400 underline hover:text-stone-200">
+                <button type="button" onClick={onCancel} className="mt-4 text-sm text-muted underline hover:text-fg">
                     Cancel
                 </button>
             </div>

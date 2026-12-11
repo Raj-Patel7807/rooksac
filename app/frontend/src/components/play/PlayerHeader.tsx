@@ -36,15 +36,15 @@ export const PlayerHeader: React.FC<PlayerHeaderProps> = ({
             <div className="flex min-w-0 items-center gap-2.5">
                 <span
                     aria-hidden="true"
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-stone-800 text-stone-300"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control bg-raised text-muted"
                 >
                     {isEngine ? <Cpu size={16} /> : <User size={16} />}
                 </span>
                 <div className="min-w-0">
-                    <div className="truncate text-sm font-semibold text-stone-100">{name}</div>
-                    <div className="h-4 text-sm leading-4 text-stone-400" aria-label={`Captured: ${captured.length} pieces`}>
+                    <div className="truncate text-sm font-semibold text-fg">{name}</div>
+                    <div className="h-4 text-sm leading-4 text-muted" aria-label={`Captured: ${captured.length} pieces`}>
                         {captured.map((p) => SYMBOLS[capturedColor][p as Exclude<PieceSymbol, "k">]).join("")}
-                        {advantage > 0 && <span className="ml-1 text-xs text-stone-300">+{advantage}</span>}
+                        {advantage > 0 && <span className="ml-1 text-xs text-muted">+{advantage}</span>}
                     </div>
                 </div>
             </div>
@@ -52,12 +52,12 @@ export const PlayerHeader: React.FC<PlayerHeaderProps> = ({
                 <div
                     role="timer"
                     aria-label={`${name} clock`}
-                    className={`min-w-[5.5rem] rounded-md px-3 py-1.5 text-right font-mono text-lg font-semibold tabular-nums ${
+                    className={`min-w-[5.5rem] rounded-control px-3 py-1.5 text-right font-mono text-lg font-semibold tabular-nums ${
                         isActive
                             ? low
                                 ? "bg-red-700 text-white"
                                 : "bg-stone-100 text-stone-950"
-                            : "bg-stone-800 text-stone-400"
+                            : "bg-raised text-muted"
                     }`}
                 >
                     {formatClock(timeMs)}

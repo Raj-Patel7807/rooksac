@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import os
 import re
 import time
 import uuid
@@ -63,6 +64,19 @@ def get_trusted_client_ip(request: Union[Request, WebSocket]) -> str:
     return peer_ip
 
 
+def startup_config_problems() -> List[str]:
+    """Configuration mistakes worth a log line at startup; /health reports the outcome."""
+    problems = []
+    model = settings.ENGINE_MODEL_PATH
+    if model and not os.path.isfile(model):
+        problems.append(f"ENGINE_MODEL_PATH {model!r} does not exist; Neural and Hybrid will be unavailable")
+    if settings.ENGINE_EVAL_MODE != "Classical" and not model:
+        problems.append(f"ENGINE_EVAL_MODE={settings.ENGINE_EVAL_MODE} needs ENGINE_MODEL_PATH")
+    if settings.ENGINE_USE_POLICY and not model:
+        problems.append("ENGINE_USE_POLICY=true needs ENGINE_MODEL_PATH")
+    return problems
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Controlled startup
@@ -72,9 +86,12 @@ async def lifespan(app: FastAPI):
             "environment": settings.ENVIRONMENT,
             "version": settings.VERSION,
             "eval_mode": settings.ENGINE_EVAL_MODE,
+            "model_configured": bool(settings.ENGINE_MODEL_PATH),
             "max_workers": settings.MAX_CONCURRENT_WORKERS,
         })
     )
+    for problem in startup_config_problems():
+        logger.warning(json.dumps({"event": "config_warning", "message": problem}))
     yield
     # Clean shutdown of all persistent engine processes
     logger.info(json.dumps({"event": "shutdown_start"}))
@@ -223,7 +240,7 @@ def create_app() -> FastAPI:
                         await send_error(msg_id, "invalid_request", "Invalid analysis request or FEN.")
                         continue
                     job_id = msg_id
-                    job = asyncio.create_task(run_analysis(fen, req.depth, req.movetime_ms))
+                    job = asyncio.create_task(run_analysis(fen, req))
                 else:
                     await send_error(msg_id, "invalid_request", "Unknown message type.")
         except WebSocketDisconnect:

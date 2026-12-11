@@ -66,7 +66,7 @@ All paths are under `/api/v1`.
 | `GET` | `/live` | The API process answers; the engine is not touched | 200 |
 | `GET` | `/ready` | An engine worker is running (same body as `/health`) | 200, 503 |
 | `GET` | `/health` | Engine and model readiness, eval mode, fallback, worker and queue counts | always 200 |
-| `POST` | `/analysis` | `{"fen", "depth" 1–32 (default 8), "movetime_ms" 10–60000}` | 200, 400 invalid FEN, 422, 429, 503, 504 |
+| `POST` | `/analysis` | `{"fen", "depth" 1–32 (default 8), "movetime_ms" 10–60000, "eval_mode", "neural_weight" 0–100, "use_policy"}`; the last three are optional and default to the server's configuration | 200, 400 invalid FEN, 409 no model for the requested mode, 422, 429, 503, 504 |
 | `POST` | `/pgn/import` | Parse one PGN game (2 MB limit) | 200, 400, 413 |
 | `WS` | `/ws/analysis` | Live analysis (protocol below) | |
 
@@ -75,6 +75,7 @@ An analysis result contains:
 - `best_move`, `depth`, `nodes`, `nps`, `time_ms`
 - `pv`: the principal variation in UCI notation
 - exactly one of `score_cp` or `score_mate`, in moves; `score_mate` is negative when the side to move is being mated
+- `eval_mode` (the mode actually used, from the engine's `evalstats` line), `use_policy`, `neural_weight` (Hybrid only), `value_evals` and `policy_evals` (network forward passes in this search)
 
 Errors are `{"detail": "..."}` and never include internal exception text.
 
@@ -87,12 +88,13 @@ Errors are `{"detail": "..."}` and never include internal exception text.
 - **Cancellation:** a WebSocket `cancel` or a disconnect kills the worker, so partial output cannot reach the next job.
 - **Crashes:** a crashed worker is detected at end-of-stream and restarted on the next job.
 - **Output:** engine stderr is discarded; UCI is read only from stdout.
-- **Modes:** `Neural` without a loadable model reports not ready (`/ready` 503). `Hybrid` without a model runs on classical evaluation and reports `fallback_active: true`.
+- **Modes:** the operator's `ENGINE_EVAL_MODE` is the default; each request may choose its own mode, and a worker only resends the UCI options that changed. A configured `Neural` default without a loadable model reports not ready (`/ready` 503); a `Hybrid` default without a model runs Classical and reports `fallback_active: true`. A request that explicitly needs a model when none is loaded gets 409.
+- **Model status:** at startup each worker sends `ModelPath` when one is configured and records the engine's `loaded model` details or `model error` reason; `/health` reports them as `model_ready`, `model_details` and `model_error`.
 
 ### Input validation and security
 
 - **FEN:** every FEN is parsed by python-chess, must be a legal position and is at most 100 characters. Only the re-serialised FEN reaches the engine, so client text can never inject UCI commands.
-- **Engine settings:** clients cannot choose the engine binary, model path or eval mode; the operator sets them through environment variables.
+- **Engine settings:** clients cannot choose the engine binary, model path or hash size; the operator sets them through environment variables, validated at startup. Clients may choose only the eval mode, neural weight and policy ordering, from fixed ranges.
 - **CORS:** only `ALLOWED_ORIGINS` are allowed, without credentials. WebSocket connections from other origins are closed with code 1008.
 - **Headers:** responses carry `nosniff`, `X-Frame-Options: DENY`, HSTS and a referrer policy. OpenAPI docs are off when `ENVIRONMENT=production`.
 - **Rate limit:** a per-IP sliding window of `MAX_REQUESTS_PER_MINUTE`, held in process memory. `X-Forwarded-For` is trusted only from the exact addresses in `TRUSTED_PROXIES`.
@@ -104,34 +106,39 @@ Each connection runs at most one job at a time. Messages are JSON objects of at 
 
 | Client message | Server reply |
 | --- | --- |
-| `{"type": "analyze", "id": "a1", "fen": "...", "depth": 8, "movetime_ms": null}` | `{"v": 1, "type": "result", "id": "a1", "data": {...analysis fields...}}` |
+| `{"type": "analyze", "id": "a1", "fen": "...", "depth": 8, "movetime_ms": null, "eval_mode": "Classical"}` (same optional fields as REST) | `{"v": 1, "type": "result", "id": "a1", "data": {...analysis fields...}}` |
 | `{"type": "cancel"}` | `{"v": 1, "type": "cancelled", "id": "a1"}` |
 | `{"type": "ping"}` | `{"v": 1, "type": "pong"}` |
 
-Failures are `{"v": 1, "type": "error", "id", "code", "message"}`. The codes are `invalid_request`, `rate_limited`, `busy`, `timeout` and `engine_unavailable`. Closing the socket cancels the running job.
+Failures are `{"v": 1, "type": "error", "id", "code", "message"}`. The codes are `invalid_request`, `rate_limited`, `busy`, `timeout`, `model_unavailable` and `engine_unavailable`. Closing the socket cancels the running job.
 
 ## Frontend
 
-A Vite single-page app with no state library and no router; four screens are switched in `App.tsx`.
+A Vite single-page app with no state library. `src/router.tsx` is a small History API router for seven fixed pages (`/`, `/play`, `/analysis`, `/learn`, `/games`, `/settings`, `/about`) plus a 404 page; nginx and Vercel serve `index.html` for every path. Play stays mounted while hidden so a running game survives navigation.
 
 | Path | Contents |
 | --- | --- |
-| `src/game/` | Pure logic: `clock.ts`, `rules.ts` (results, material, typed moves, PGN), `engine.ts` (levels, score display), `timeControls.ts`, and the `usePlayGame` controller hook |
+| `src/game/` | Pure logic: `clock.ts`, `rules.ts` (results, material, typed moves, PGN, start positions), `engine.ts` (levels, engine options, move-time caps, draw offers, score display), `premove.ts`, `annotations.ts`, `timeControls.ts`, and the `usePlayGame` controller hook |
 | `src/api/` | Typed REST client, API types, and the WebSocket analysis client `analysisSocket.ts` |
-| `src/hooks/` | `usePersistentState` (validated `localStorage`), `useAnalysisSocket` |
-| `src/components/` | `board/`, `play/`, `analysis/` (lazy-loaded), `games/`, `settings/`, `ui/`, `ErrorBoundary.tsx` |
+| `src/hooks/` | `usePersistentState` (validated `localStorage`), `useAnalysisSocket`, `useEngineStatus` (polls `/health` every 30 s while visible, shared through context), `useGameEvaluation` (whole-game evaluation for the graph) |
+| `src/components/` | `board/` (board, piece sets, square styles), `play/`, `analysis/` (lazy-loaded), `engine/` (mode picker), `pages/` (home, learn, about), `games/`, `settings/`, `brand/`, `ui/`, `ErrorBoundary.tsx` |
+| `src/settings.ts`, `src/content/lessons.ts` | User settings with validation and migration; tactics exercises |
+| `src/index.css` | Design tokens (`@theme inline`): dark values by default, light values under `[data-theme=light]` |
 | `src/config/env.ts` | API and WebSocket URL resolution |
 | `e2e/` | Playwright tests against the real backend and engine |
 
 **Game flow:**
 - chess.js is the client's rule source: legal-move hints, validation, game end and PGN.
 - `usePlayGame` owns the game, the clock and the engine requests. Each engine request carries the game number and the FEN it answers, and stale replies are dropped.
-- The engine move comes from `POST /analysis` with a depth from the chosen level (1, 2, 4, 6, 8 or 12). Under 30 s on the clock, a move-time budget is used instead.
+- The engine move comes from `POST /analysis` with a depth from the chosen level (1, 2, 4, 6, 8 or 12) and the chosen evaluation options. In timed games every move is also capped at about 1/30 of the remaining clock plus 80% of the increment.
+- Premoves are queued if they are geometrically possible for the piece and played only if chess.js finds them legal when the engine has replied; otherwise they are dropped with a notice.
+- Right-click arrows and square marks are kept per position and never affect the game.
 - Clocks are computed from timestamps, so a slow tick never loses time.
 
 **Analysis:**
 - `AnalysisSocket` matches results by request id.
 - On disconnect it reconnects with backoff (0.5–8 s), then shows "offline" with a manual retry, and re-sends the unfinished request.
+- The evaluation graph sends one REST request per position, in order, with a fixed depth, and caches results by position and options. Live analysis pauses while it runs.
 
 **Persistence:** settings, the last game setup and saved games are kept in `localStorage`. There are no accounts and no server-side storage.
 

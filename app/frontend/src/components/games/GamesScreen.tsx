@@ -4,6 +4,7 @@ import { Card } from "../ui/Card";
 import { apiClient } from "../../api/client";
 import type { SavedGame } from "../../api/types";
 import { parsePgn } from "../../game/rules";
+import { downloadText } from "../../utils/download";
 
 export interface GamesScreenProps {
     games: SavedGame[];
@@ -13,15 +14,6 @@ export interface GamesScreenProps {
 }
 
 const MAX_PGN_BYTES = 2 * 1024 * 1024; // same limit as the backend
-
-function download(filename: string, text: string) {
-    const url = URL.createObjectURL(new Blob([text], { type: "application/x-chess-pgn" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    link.click();
-    URL.revokeObjectURL(url);
-}
 
 export const GamesScreen: React.FC<GamesScreenProps> = ({ games, onAddGame, onDeleteGame, onOpenInAnalysis }) => {
     const [pgnText, setPgnText] = useState("");
@@ -85,14 +77,14 @@ export const GamesScreen: React.FC<GamesScreenProps> = ({ games, onAddGame, onDe
                         value={pgnText}
                         onChange={(e) => setPgnText(e.target.value)}
                         placeholder={'[Event "Casual game"]\n\n1. e4 e5 2. Nf3 Nc6 *'}
-                        className="w-full rounded-md border border-stone-700 bg-stone-950 p-2.5 font-mono text-sm text-stone-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+                        className="w-full rounded-control border border-line bg-bg p-2.5 font-mono text-sm text-fg"
                     />
                     <div className="flex flex-wrap items-center gap-3">
                         <Button type="submit" variant="primary" disabled={busy || !pgnText.trim()}>
                             {busy ? "Importing…" : "Import game"}
                         </Button>
                         {status && (
-                            <p role={status.kind === "error" ? "alert" : "status"} className={`text-sm ${status.kind === "error" ? "text-red-300" : "text-stone-400"}`}>
+                            <p role={status.kind === "error" ? "alert" : "status"} className={`text-sm ${status.kind === "error" ? "text-danger" : "text-muted"}`}>
                                 {status.text}
                             </p>
                         )}
@@ -102,7 +94,7 @@ export const GamesScreen: React.FC<GamesScreenProps> = ({ games, onAddGame, onDe
 
             <Card title="Saved games">
                 {games.length === 0 ? (
-                    <p className="py-6 text-center text-sm text-stone-500">
+                    <p className="py-6 text-center text-sm text-subtle">
                         No saved games yet. Finish a game on the Play tab and save it, or import a PGN.
                     </p>
                 ) : (
@@ -110,13 +102,13 @@ export const GamesScreen: React.FC<GamesScreenProps> = ({ games, onAddGame, onDe
                         {games.map((g) => (
                             <li
                                 key={g.id}
-                                className="flex flex-col gap-2 rounded-md border border-stone-800 bg-stone-950/60 p-3 sm:flex-row sm:items-center sm:justify-between"
+                                className="flex flex-col gap-2 rounded-control border border-line bg-bg/60 p-3 sm:flex-row sm:items-center sm:justify-between"
                             >
                                 <div>
-                                    <div className="text-sm font-medium text-stone-100">
+                                    <div className="text-sm font-medium text-fg">
                                         {g.white} vs {g.black}
                                     </div>
-                                    <div className="text-xs text-stone-400">
+                                    <div className="text-xs text-muted">
                                         {g.date} · {g.result}
                                     </div>
                                 </div>
@@ -127,7 +119,7 @@ export const GamesScreen: React.FC<GamesScreenProps> = ({ games, onAddGame, onDe
                                     <Button size="sm" onClick={() => copy(g.pgn)}>
                                         Copy PGN
                                     </Button>
-                                    <Button size="sm" onClick={() => download(`rooksac-${g.id}.pgn`, g.pgn)}>
+                                    <Button size="sm" onClick={() => downloadText(`rooksac-${g.id}.pgn`, g.pgn)}>
                                         Download
                                     </Button>
                                     <Button size="sm" variant="danger" onClick={() => onDeleteGame(g.id)} aria-label={`Delete ${g.white} vs ${g.black}`}>

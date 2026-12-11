@@ -164,6 +164,23 @@ Computed on the test split (at most `evaluate.max_positions` positions): policy 
 
 So the policy is clearly learning human move choice, but after one epoch on 0.65M positions the value head is only slightly better than a constant. Section 5 covers how this model performs inside the engine.
 
+### Second run: three epochs (2026-12-11)
+
+The same configuration and data, run to completion as a new run (`--output research/runs/lichess-2014q1-3ep`) instead of resuming the first one. `--resume` is for finishing an interrupted run with the same configuration: raising `epochs` and resuming a finished run restarts the cosine learning-rate cycle, so train longer with a new run.
+
+Each epoch took about 10 minutes on the CPU. Validation loss fell from 3.93 to 3.71 to 3.59; training accuracy (38.6%) is now well above validation accuracy (28.6%), so more epochs on the same 0.65M positions would mostly overfit.
+
+| Test metric (same 20,000 positions) | 1 epoch | 3 epochs |
+| --- | --- | --- |
+| Legal-move top-1 / top-5 | 25.5% / 59.0% | 30.4% / 65.8% |
+| Policy cross-entropy | 3.08 | 2.76 |
+| Value MSE (constant 0 gives 0.945) | 0.868 | 0.863 |
+| Decisive games, value sign picks the winner | 58.4% | 59.3% |
+| Calibration error | 0.030 | 0.065 |
+| Legal top-1: opening / middlegame / endgame | 39.0% / 22.5% / 22.1% | 44.0% / 27.7% / 26.6% |
+
+Native parity passed (value 6.6e-7, logits 5.0e-5). The policy improved clearly; the value head barely moved, which is the part the engine relies on in Neural and Hybrid modes. More data, not more epochs, is the likely next step.
+
 The lower-level tools are still available: `python -m tools.pgn_extract`, `python -m research.nn.train`, `python -m tools.export_model`.
 
 ### Running the engine with a trained model
@@ -190,7 +207,15 @@ The engine never needs a model: `Classical` is the default and works on every bu
 | `Neural` | Value head, converted to centipawns with `cp = -400 * log10((1 - v) / (1 + v))` from the side to move's view | Load errors are reported at `setoption` and `isready`; every `go` prints `info string error: EvalMode Neural has no loaded model; searching with Classical evaluation` |
 | `Hybrid` | `(1 - w) * classical + w * neural`, with `w = NeuralWeight / 100` | `isready` reports `model fallback active`; every `go` prints the same error line as `Neural` |
 
-`UsePolicy true` reorders moves by the policy head at nodes with depth ≥ 3 and only when a model is loaded. It sorts the existing legal move list, so the policy cannot introduce an illegal move.
+`UsePolicy true` reorders moves by the policy head at the root on every iteration and at interior nodes with depth ≥ 3, and only when a model is loaded. It sorts the existing legal move list, so the policy cannot introduce an illegal move. It works in every mode, including Classical.
+
+Before every `bestmove` the engine prints what it actually used, for example `info string evalstats mode Hybrid value_evals 1123 policy_evals 0`. The mode is `Classical` whenever no model is loaded, and `Hybrid` with `NeuralWeight 0` runs no network at all. A failed load prints `info string model error: <reason>` on stdout (the file path stays on stderr). The backend passes all of this through, so the web app shows the mode used and the number of network evaluations for every search.
+
+The backend accepts `eval_mode`, `neural_weight` and `use_policy` per request. A request that needs a model when none is loaded gets HTTP 409 instead of a silent Classical search. `GET /api/v1/health` reports `model_ready`, `model_error`, `model_details`, `available_modes` and whether a configured model-based default is falling back.
+
+### Enabling a model in Docker
+
+Put the `.rks` file in `models/` (git-ignored; see [models/README.md](../models/README.md)) and start Compose with, for example, `ENGINE_MODEL_PATH=/opt/rooksac/models/rooksac_policy_value.rks`. The directory is mounted read-only. `ENGINE_EVAL_MODE` sets the default for requests that do not choose a mode; it stays `Classical` unless you change it.
 
 ### Model path
 1. `setoption name ModelPath value <file>`: loads immediately and overrides everything else.
@@ -218,12 +243,28 @@ Any load attempt first unloads the current model, so a failed reload leaves no m
 
 Leaf evaluation skips the 4240-wide policy layer. Before that change the neural modes measured about 500 and 410 NPS on these two positions.
 
-Match: `Hybrid` (`NeuralWeight 50`) against `Classical`, 20 games, 10 balanced opening pairs, 5+0.05: +0 =15 -5, a 37.5% score. The Elo estimate is -89 with a 95% CI of [-164, -21]. SPRT is inconclusive.
+### Engine speed by mode
 
-The direction is clear even from this small sample. Searching about 1000 times fewer nodes costs far more than this weak value head adds, so `Classical` remains the recommended mode. Making the neural modes competitive needs a much faster forward pass, for example an efficiently updatable network, and a stronger value head. Neither exists yet.
+3-epoch model, same machine, one thread, 2 s per position, averaged over five positions (start, Italian, Kiwipete, a rook endgame and a closed middlegame); measured with no other load:
+
+| Mode | Nodes/s | Average depth | Network calls per 2 s search |
+| --- | --- | --- | --- |
+| Classical | ~847k | 10.4 | 0 |
+| Classical + policy ordering | ~49k | 5.8 | ~440 policy |
+| Hybrid 50 | ~1.1k | 2.6 | ~1,100 value |
+| Neural | ~1.0k | 2.2 | ~1,200 value |
+| Neural + policy ordering | ~0.5k | 1.4 | value and policy |
+
+Policy ordering costs Classical search a factor of about 17 in speed and four plies of depth, which better ordering does not recover at these depths. Leave `UsePolicy` off unless you are experimenting.
+
+Match (first model): `Hybrid` (`NeuralWeight 50`) against `Classical`, 20 games, 10 balanced opening pairs, 5+0.05: +0 =15 -5, a 37.5% score. The Elo estimate is -89 with a 95% CI of [-164, -21]. SPRT is inconclusive.
+
+Match (3-epoch model), same settings and openings: +0 =11 -9, a 27.5% score, Elo estimate -168 with a 95% CI of [-280, -82]; SPRT inconclusive. The better policy does not help Hybrid, which uses only the value head, and the value head barely improved. Twenty games cannot separate the two models from each other, but both are clearly weaker than Classical.
+
+The direction is clear even from these small samples. Searching about 1000 times fewer nodes costs far more than this weak value head adds, so `Classical` remains the recommended mode. Making the neural modes competitive needs a much faster forward pass, for example an efficiently updatable network, and a stronger value head. Neither exists yet.
 
 ### Troubleshooting
-- `info string error: ... has no loaded model`: the path is wrong or the file was rejected. The `NeuralEvaluator error:` line on stderr gives the reason.
+- `info string error: ... has no loaded model`: the path is wrong or the file was rejected. The `info string model error:` line (and `NeuralEvaluator error:` on stderr, with the path) gives the reason.
 - `NeuralEvaluator error: Cannot access model file`: check the path, and pass it as written. Forward slashes work on Windows.
 - `Incompatible model format`: re-export with `python -m tools.export_model`. Only format version 2 with 18 planes and 4240 actions is accepted.
 - `SHA-256 checksum mismatch` or `File size mismatch`: the file is truncated or corrupted. Copy it again or re-export it.

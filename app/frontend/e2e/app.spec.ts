@@ -15,7 +15,7 @@ async function startGame(page: Page, opponent: "RookSac engine" | "Two players")
 }
 
 test.beforeEach(async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/play");
     await expect(page.getByRole("status").filter({ hasText: "Engine ready" })).toBeVisible({ timeout: 20_000 });
 });
 
@@ -29,7 +29,7 @@ test("play against the engine with the board, then resign", async ({ page }) => 
     await expect(page.getByRole("dialog", { name: "RookSac won" })).toContainText("White resigned");
     await page.getByRole("button", { name: "Review game" }).click();
     await page.getByRole("button", { name: "Save game" }).click();
-    await page.getByRole("tab", { name: "Games" }).click();
+    await page.getByRole("link", { name: "Games", exact: true }).click();
     await expect(page.getByText("Player vs RookSac level")).toBeVisible();
 });
 
@@ -59,12 +59,46 @@ test("promotion asks for the piece", async ({ page }) => {
 });
 
 test("live analysis shows evaluation, depth and best line", async ({ page }) => {
-    await page.getByRole("tab", { name: "Analysis" }).click();
+    await page.getByRole("link", { name: "Analysis", exact: true }).click();
+    await expect(page).toHaveURL(/\/analysis$/);
     await expect(page.getByText("Engine connected")).toBeVisible({ timeout: 20_000 });
-    await page.getByLabel("FEN or PGN").fill("6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1");
+    await page.getByRole("textbox", { name: "FEN or PGN" }).fill("6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1");
     await page.getByRole("button", { name: "Load" }).click();
     await expect(page.getByRole("meter", { name: "Evaluation: M1" })).toBeVisible({ timeout: 30_000 });
     await expect(page.getByLabel("Principal variation")).toContainText("Ra8#");
+});
+
+test("pages are reachable by address and unknown ones show a 404", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("chess engine built from scratch");
+    await page.getByRole("link", { name: "Learn", exact: true }).click();
+    const fork = page.getByRole("group", { name: "The fork lesson board" });
+    await fork.locator('[data-square="d5"]').click();
+    await fork.locator('[data-square="c7"]').click();
+    await expect(page.getByText(/Correct\. Nc7\+/)).toBeVisible();
+    await page.goto("/about");
+    await expect(page.getByText("Live server status")).toBeVisible();
+    await page.goto("/no-such-page");
+    await expect(page.getByRole("heading", { name: "No such page" })).toBeVisible();
+});
+
+test("settings persist across reloads and the theme can be switched", async ({ page }) => {
+    await page.goto("/settings");
+    await page.getByRole("radio", { name: "Light" }).check({ force: true });
+    await page.getByRole("radio", { name: "Blue" }).check({ force: true });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await expect(page.getByRole("radio", { name: "Blue" })).toBeChecked();
+    await page.getByRole("button", { name: "Switch to dark theme" }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+});
+
+test("neural modes are unavailable when the server has no model", async ({ page }) => {
+    const evaluation = page.getByRole("radiogroup", { name: "Evaluation" }).first();
+    await expect(evaluation.getByRole("radio", { name: /Classical/ })).toBeEnabled();
+    await expect(evaluation.getByRole("radio", { name: /Neural/ })).toBeDisabled();
+    await expect(evaluation.getByRole("radio", { name: /Hybrid/ })).toBeDisabled();
 });
 
 test("offline server is reported @mobile", async ({ page }) => {

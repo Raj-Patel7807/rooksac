@@ -10,11 +10,11 @@ export const Card: React.FC<CardProps> = ({ title, children, className = "", ...
     return (
         <section
             aria-labelledby={headingId}
-            className={`rounded-lg border border-stone-800 bg-stone-900 p-4 ${className}`}
+            className={`rounded-card border border-line bg-surface p-4 shadow-card ${className}`}
             {...props}
         >
             {title && (
-                <h2 id={headingId} className="mb-3 text-xs font-semibold uppercase tracking-wider text-stone-400">
+                <h2 id={headingId} className="mb-3 text-xs font-semibold uppercase tracking-wider text-muted">
                     {title}
                 </h2>
             )}

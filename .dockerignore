@@ -33,6 +33,8 @@ env/
 # Training artifacts, large raw datasets, and temporary experiments
 research/data/
 research/runs/
+models/
+*.rks
 research/experiments/
 research/checkpoints/*.pt
 research/checkpoints/smoke_test/

@@ -41,6 +41,8 @@ research/experiments/*
 # Research data: raw Lichess archives, extracted shards and manifests are never committed
 research/data/
 research/runs/
+/models/*
+!/models/README.md
 *.pgn.zst
 !research/tests/fixtures/*.pgn.zst
 

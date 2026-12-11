@@ -16,6 +16,7 @@
 #include "rooksac/position.hpp"
 #include "rooksac/search.hpp"
 #include "rooksac/sha256.hpp"
+#include "rooksac/uci.hpp"
 
 namespace {
 
@@ -208,6 +209,8 @@ void testModelLoadingAndFallback() {
     const bool fallbackOk = evaluator.loadModel("non_existent_model.rks", /*allowFallback=*/true);
     require(fallbackOk, "Loading missing model with fallback returns true");
     require(!evaluator.isLoaded(), "Evaluator is marked not loaded (fallback active)");
+    require(evaluator.lastError() == "Cannot access model file", "Missing file reason is recorded");
+    require(evaluator.lastError().find("non_existent") == std::string::npos, "Reason never contains the path");
 
     // 3. Fallback evaluation produces valid classical centipawn score
     auto pos = Position::startPosition();
@@ -421,6 +424,88 @@ void testSyntheticModelValuePolicyAndReload() {
     std::filesystem::remove(path);
 }
 
+// Runs UCI commands through a session and returns its stdout. Each search runs to
+// completion (a "quit" straight after "go" would stop it at once).
+std::string runUci(const std::string& commands) {
+    std::istringstream in;
+    std::ostringstream out;
+    std::ostringstream err;
+    uci::EngineSession session(in, out, err);
+    std::istringstream lines(commands);
+    std::string line;
+    while (std::getline(lines, line) && session.processCommand(line)) {
+        if (line.rfind("go", 0) == 0) {
+            session.joinSearch();
+        }
+    }
+    return out.str();
+}
+
+// Parses "info string evalstats mode M value_evals V policy_evals P" from UCI output.
+struct EvalStats {
+    std::string mode;
+    std::uint64_t valueEvals = 0;
+    std::uint64_t policyEvals = 0;
+};
+
+EvalStats parseEvalStats(const std::string& output) {
+    const auto at = output.rfind("info string evalstats");
+    require(at != std::string::npos, "Search prints an evalstats line");
+    std::istringstream line(output.substr(at, output.find('\n', at) - at));
+    std::string word;
+    EvalStats stats;
+    line >> word >> word >> word >> word >> stats.mode >> word >> stats.valueEvals >> word >> stats.policyEvals;
+    return stats;
+}
+
+void testUciReportsModelErrorsAndEvaluationUse() {
+    // A corrupt model's reason is reported on stdout, where the backend can read it.
+    const std::string corrupt = tempPath("uci_corrupt.rks");
+    {
+        std::ofstream out(corrupt, std::ios::binary);
+        out.write("NOTAMODEL-NOTAMODEL-NOTAMODEL-NOTAMODEL-NOTAMODEL-NOTAMODEL-NOTAMODEL-NOTAMODEL-NOTA", 84);
+        out.write(std::string(32, '\0').data(), 32);
+    }
+    const std::string failed = runUci("uci\nsetoption name ModelPath value " + corrupt + "\nisready\nquit\n");
+    require(failed.find("info string model error: Not a RookSac model file (bad magic)") != std::string::npos,
+            "UCI prints the model error reason");
+    require(failed.find(corrupt) == std::string::npos, "UCI error output does not reveal the path");
+    std::filesystem::remove(corrupt);
+
+    std::vector<float> policyBias(kActionVocabSize, 0.0f);
+    const std::string model = writeSyntheticModel(policyBias, 0.0f);
+    const std::string setup = "uci\nsetoption name ModelPath value " + model + "\n";
+    const std::string go = "position startpos\ngo depth 3\nquit\n";
+
+    // Classical never runs the network, even with a model loaded.
+    const auto classical = parseEvalStats(runUci(setup + "setoption name EvalMode value Classical\n" + go));
+    require(classical.mode == "Classical" && classical.valueEvals == 0 && classical.policyEvals == 0,
+            "Classical search runs no neural evaluation");
+
+    const auto neuralStats = parseEvalStats(runUci(setup + "setoption name EvalMode value Neural\n" + go));
+    require(neuralStats.mode == "Neural" && neuralStats.valueEvals > 0, "Neural search evaluates leaves with the network");
+    require(neuralStats.policyEvals == 0, "Policy inference stays off unless UsePolicy is set");
+
+    const auto withPolicy = parseEvalStats(runUci(setup + "setoption name EvalMode value Neural\n"
+                                                  "setoption name UsePolicy value true\n" + go));
+    require(withPolicy.policyEvals > 0, "UsePolicy runs policy inference for move ordering");
+
+    const auto hybrid = parseEvalStats(runUci(setup + "setoption name EvalMode value Hybrid\n"
+                                              "setoption name NeuralWeight value 50\n" + go));
+    require(hybrid.mode == "Hybrid" && hybrid.valueEvals > 0, "Hybrid search uses the network");
+
+    const auto zeroWeight = parseEvalStats(runUci(setup + "setoption name EvalMode value Hybrid\n"
+                                                  "setoption name NeuralWeight value 0\n" + go));
+    require(zeroWeight.valueEvals == 0, "Hybrid with weight 0 never runs the network");
+
+    // Without a model a neural mode reports that it searched with Classical evaluation.
+    neural::getGlobalNeuralEvaluator().loadModel("", /*allowFallback=*/true);
+    const auto fallback = parseEvalStats(runUci("uci\nsetoption name EvalMode value Hybrid\n" + go));
+    require(fallback.mode == "Classical" && fallback.valueEvals == 0, "Fallback is reported as Classical");
+
+    std::filesystem::remove(model);
+}
+
 }  // namespace
 
 int main() {
@@ -434,6 +519,7 @@ int main() {
     testSearchRunsWithNeuralEvaluator();
     testPolicyOrderingOnlyRanksLegalMoves();
     testSyntheticModelValuePolicyAndReload();
+    testUciReportsModelErrorsAndEvaluationUse();
 
     std::cout << "All native neural evaluator tests passed successfully.\n";
     return EXIT_SUCCESS;
