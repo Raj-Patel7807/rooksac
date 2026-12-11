@@ -60,10 +60,8 @@ RookSac is a computational chess system comprising:
     - Interpolates between midgame (MG) and endgame (EG) phases using non-pawn piece material count.
     - Material weights + Piece-Square Tables (PSTs).
     - Positional terms: pawn structure (isolated, doubled, passed), mobility, king safety (shield, open files), bishop pair, rook on open/semi-open files.
-- **Native Neural Evaluator Placeholder (`rooksac::NeuralEvaluator`)**:
-    - _Current Status_: Fallback wrapper. Does NOT load weights or execute matrix multiplications; maps classical score through sigmoid to centipawns. Zero policy logits.
-- **NNUE Accumulator Research (`rooksac::nnue::NnueEvaluator`)**:
-    - Implements 832-feature piece-square input accumulator, Clipped ReLU activation, and incremental update hooks. Uses synthetic deterministic weights; experimental only.
+- **Native Neural Evaluator (`rooksac::NeuralEvaluator`)**:
+    - Loads a `.rks` model (SHA-256 checked), runs the residual CNN forward pass in C++, and falls back to the classical evaluation when no valid model is loaded. See [ADR 009](decisions/ADR_009_NEURAL_INFERENCE.md).
 
 ---
 

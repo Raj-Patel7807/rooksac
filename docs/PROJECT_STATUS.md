@@ -41,7 +41,7 @@ network trained offline in PyTorch, and a small web app for playing against the 
 
 ## Kept but outside the core path
 
-`nnue.cpp` (incremental accumulator research track), Texel `tuning.cpp`, and the random/greedy/negamax agents used by the match harness. Phase 03 decides whether they stay.
+`tuning.cpp` (evaluation MSE, parameter JSON, SPRT calculator; no optimiser loop) and the random/greedy/negamax agents used by `rooksac_match_harness`. Both are small and tested, so they were kept in Phase 03. The NNUE placeholder, which had fixed weights and was never called, was removed.
 
 ## Known defects
 

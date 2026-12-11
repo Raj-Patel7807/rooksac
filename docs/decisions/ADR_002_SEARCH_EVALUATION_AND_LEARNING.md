@@ -47,17 +47,17 @@ A competitive chess engine demands deep, stable search pruning, robust transposi
 - Dynamic phase calculation based on remaining non-pawn material, interpolating evaluation score:
   $$\text{score} = \frac{\text{mg\_score} \cdot \text{phase} + \text{eg\_score} \cdot (24 - \text{phase})}{24}$$
 - Endgame knowledge is computed, not looked up (2026-12): a mop-up term for pawnless decisive material, and passed-pawn terms for king distance, the rule of the square and a rook behind the passer. Syzygy tablebases were considered and left out to keep the engine dependency-free; there are no position-specific answers or opening lines.
-- Texel Tuning framework optimizing evaluation coefficients by minimizing Mean Squared Error (MSE) between sigmoid win probability and actual game outcomes from master PGN datasets.
+- Tuning support (`tuning.cpp`): mean squared error between the sigmoid of the evaluation and game results, JSON save/load of `EvalParameters`, and an SPRT calculator. There is no optimiser loop yet, and the default parameters are not the output of a tuning run.
 - Wald's Sequential Probability Ratio Test (SPRT) evaluating candidate parameter sets against baseline under Elo hypotheses $(H_0: \text{Elo} \le 0, H_1: \text{Elo} \ge 5)$.
 
 ### 6. Neural Network Research & Native Inference Integration (Historical ADR-022, ADR-023, ADR-024)
 
 - **Supervised Policy-Value Pipeline (`research/nn/`)**: PyTorch pipeline using 18-plane feature tensors (12 piece planes, turn, castling rights, en passant) and 4,096-move action vocabulary, trained with joint loss ($\mathcal{L}_{\text{CE}} + c \cdot \mathcal{L}_{\text{MSE}}$).
 - **Native C++ Neural Evaluator (`rooksac::NeuralEvaluator`)**: Native zero-allocation inference kernel evaluating position leaves directly inside C++ search, calibrated to centipawns via inverse sigmoid.
-- **NNUE Research Track (`rooksac::NNUEEvaluator`)**: HalfKP-style 832 sparse feature representation with int16 dual accumulators supporting incremental `updateAccumulator` on make/unmake moves with exact parity tests.
+- **NNUE Research Track**: removed in 2026-12. It had hand-set weights derived from piece values, ignored its model path and was not reachable from search or UCI, so it added code without adding an evaluator.
 
 ## Consequences
 
 - Highly efficient search engine combining deep pruning, move ordering, and stable transposition caching.
 - Zero heap allocation throughout search and evaluation loops.
-- Multi-path evaluation options (classical tapered, neural leaf, and NNUE accumulator).
+- Two evaluation paths: classical tapered and neural leaf (`.rks`).

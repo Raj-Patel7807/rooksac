@@ -6,7 +6,7 @@ Tests establish confidence in actual behaviour; documentation and a passing comp
 
 | Suite | Location | Covers |
 | --- | --- | --- |
-| C++ (CTest, 16 targets) | `engine/tests/` | core types, position/FEN, make/unmake, move generation, perft, agents, search, tactics, UCI, Zobrist/TT, evaluation, endgame conversion, tuning, native inference, NNUE accumulator, benchmark |
+| C++ (CTest, 15 targets) | `engine/tests/` | core types, position/FEN, make/unmake, move generation, perft, agents, search, tactics, UCI, Zobrist/TT, evaluation, endgame conversion, tuning, native inference, benchmark |
 | Backend | `app/backend/tests/` | health, analysis contract, validation, rate limiting, queue/timeout errors, WebSocket origin, pool lifecycle |
 | Research | `research/tests/` | PGN extraction and splitting, feature encoding, training loop, export parity |
 | Tools | `tools/tests/` | model download verification, Dockerfile static checks |
