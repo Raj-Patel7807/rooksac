@@ -387,7 +387,7 @@ def run_training_pipeline(
         "seed": seed,
         "is_smoke_test": is_smoke_test,
         "dataset_manifest_checksum": dataset_manifest_checksum,
-        "device": device_name,
+        "device": device.type,
         "mixed_precision": scaler is not None,
     }
 

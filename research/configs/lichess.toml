@@ -1,0 +1,59 @@
+# RookSac training run on Lichess monthly databases (https://database.lichess.org, CC0).
+#
+#   uv run python -m research.pipeline run --config research/configs/lichess.toml
+#
+# Paths are relative to the directory you run the command from (the repository root).
+# Put downloaded archives in research/data/lichess/ (git-ignored) or pass --input <files>.
+#
+# Sized for a CPU-only laptop: about 40k games, roughly 0.8M positions, 3 epochs of a
+# 4-block, 32-channel network (about an hour on a 12-thread CPU). Raise data.max_games,
+# model size and epochs on a machine with a CUDA GPU.
+
+[data]
+inputs = ["research/data/lichess/*.pgn.zst"]
+source_name = "Lichess standard rated games"
+license = "CC0 1.0 (database.lichess.org)"
+max_games = 40000          # accepted games; reading stops once reached
+workers = 8                # parser processes
+shard_size = 100000        # positions per shard file
+seed = 42                  # split and sampling seed
+train_ratio = 0.9
+val_ratio = 0.05
+test_ratio = 0.05
+
+[filters]
+rated_only = true
+time_controls = ["blitz", "rapid", "classical"]   # bullet games are noisy move choices
+min_rating = 1800          # both players
+max_rating = 3500
+results = ["1-0", "0-1", "1/2-1/2"]
+exclude_terminations = ["Abandoned", "Rules infraction"]
+min_ply = 20
+max_ply = 300
+skip_opening_ply = 8       # opening moves are mostly memorised
+sample_rate = 0.3          # keep about 30% of positions per game
+max_positions_per_game = 24
+
+[model]
+blocks = 4
+channels = 32
+
+[train]
+epochs = 3
+batch_size = 256
+lr = 0.001
+weight_decay = 0.0001
+value_weight = 1.0
+patience = 2               # epochs without validation improvement before stopping
+shuffle_buffer = 200000    # positions held for shuffling (about 0.5 GB)
+num_workers = 0            # DataLoader workers; data loading is not the bottleneck on CPU
+device = "auto"            # auto | cpu | cuda
+log_every = 500            # batches between progress lines
+
+[evaluate]
+max_positions = 20000      # test positions scored (legal-move metrics replay every board)
+batch_size = 512
+
+[verify]
+probe = "build/rooksac_nn_probe"   # native probe built with the engine (.exe added on Windows)
+positions = 64
