@@ -1,10 +1,13 @@
+import io
 import uuid
 from typing import Any, Dict, Optional, Tuple
+
+import chess.pgn
 
 from fastapi import APIRouter, Header, HTTPException, Response, status
 
 from app.backend.config import settings
-from app.backend.engine_manager import BoundedEnginePool
+from app.backend.engine_manager import EVAL_MODES, MODEL_MODES, BoundedEnginePool
 from app.backend.schemas import (
     AnalysisRequest,
     AnalysisResponse,
@@ -35,15 +38,22 @@ async def liveness():
 
 
 async def _health() -> HealthResponse:
-    engine_ready, model_ready, fallback_active, model_details = await pool.ping_readiness()
+    state = await pool.ping_readiness()
+    defaults = state["default_options"]
+    available = list(EVAL_MODES) if state["model_ready"] else [m for m in EVAL_MODES if m not in MODEL_MODES]
     return HealthResponse(
-        status="healthy" if engine_ready else "degraded",
+        status="healthy" if state["engine_ready"] else "degraded",
         version=settings.VERSION,
-        engine_ready=engine_ready,
-        model_ready=model_ready,
-        eval_mode=settings.ENGINE_EVAL_MODE,
-        fallback_active=fallback_active,
-        model_details=model_details if model_details else None,
+        engine_ready=state["engine_ready"],
+        model_ready=state["model_ready"],
+        eval_mode=defaults.eval_mode,
+        configured_eval_mode=settings.ENGINE_EVAL_MODE,
+        available_modes=available if state["engine_ready"] else [],
+        use_policy=defaults.use_policy,
+        neural_weight=defaults.neural_weight,
+        fallback_active=state["fallback_active"],
+        model_error=state["model_error"],
+        model_details=state["model_details"] or None,
         active_workers=pool.active_count,
         queue_size=pool.waiting_count,
         max_workers=pool.max_workers,
@@ -71,18 +81,30 @@ ANALYSIS_ERRORS = {
     "busy": (status.HTTP_429_TOO_MANY_REQUESTS, "Engine queue full. Please retry shortly."),
     "timeout": (status.HTTP_504_GATEWAY_TIMEOUT, "Analysis request timed out."),
     "engine_unavailable": (status.HTTP_503_SERVICE_UNAVAILABLE, "Engine analysis service unavailable."),
+    "model_unavailable": (
+        status.HTTP_409_CONFLICT,
+        "No neural model is loaded on the server, so Neural, Hybrid and policy ordering are unavailable.",
+    ),
 }
 
 
-async def run_analysis(fen: str, depth: int, movetime_ms: Optional[int]) -> Tuple[Optional[str], Dict[str, Any]]:
-    """Runs a validated analysis. Returns (error_kind, result); error_kind is None on success."""
+async def run_analysis(fen: str, req: AnalysisRequest) -> Tuple[Optional[str], Dict[str, Any]]:
+    """Runs a request whose FEN is already validated. Returns (error_kind, result); error_kind is None on success."""
     result = await pool.execute_analysis(
-        fen=fen, depth=depth, movetime_ms=movetime_ms, timeout=settings.JOB_TIMEOUT_SECONDS
+        fen=fen,
+        depth=req.depth,
+        movetime_ms=req.movetime_ms,
+        timeout=settings.JOB_TIMEOUT_SECONDS,
+        eval_mode=req.eval_mode,
+        neural_weight=req.neural_weight,
+        use_policy=req.use_policy,
     )
     if result.get("queue_full"):
         return "busy", result
     if result.get("timeout"):
         return "timeout", result
+    if result.get("model_unavailable"):
+        return "model_unavailable", result
     if "error" in result:
         return "engine_unavailable", result
     return None, result
@@ -96,7 +118,7 @@ async def request_analysis(req: AnalysisRequest, x_request_id: Optional[str] = H
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
-    error_kind, result = await run_analysis(fen, req.depth, req.movetime_ms)
+    error_kind, result = await run_analysis(fen, req)
     if error_kind is not None:
         code, message = ANALYSIS_ERRORS[error_kind]
         raise HTTPException(status_code=code, detail=message)
@@ -113,6 +135,11 @@ async def request_analysis(req: AnalysisRequest, x_request_id: Optional[str] = H
         score_mate=result.get("score_mate"),
         time_ms=result.get("time_ms"),
         pv=result.get("pv") or [],
+        eval_mode=result.get("eval_mode"),
+        neural_weight=result.get("neural_weight"),
+        use_policy=result.get("use_policy"),
+        value_evals=result.get("value_evals"),
+        policy_evals=result.get("policy_evals"),
     )
 
 
@@ -131,8 +158,9 @@ async def import_pgn(req: PgnImportRequest):
             detail="Invalid or unparseable PGN game structure",
         )
 
+    game = chess.pgn.read_game(io.StringIO(req.pgn_text))
     return PgnImportResponse(
         game_id=parsed["game_id"],
-        moves_count=len(parsed["raw_text"].split()),
+        moves_count=sum(1 for _ in game.mainline_moves()) if game else 0,
         result=str(parsed["score"]),
     )

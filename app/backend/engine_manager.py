@@ -2,11 +2,13 @@ import asyncio
 import logging
 import os
 import re
-from typing import Any, Dict, List, Optional, Set, Tuple
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Set
 
 logger = logging.getLogger(__name__)
 
 EVAL_MODES = ("Classical", "Neural", "Hybrid")
+MODEL_MODES = ("Neural", "Hybrid")
 
 _INFO_PATTERNS = {
     "depth": re.compile(r"\bdepth (\d+)"),
@@ -15,31 +17,35 @@ _INFO_PATTERNS = {
     "time_ms": re.compile(r"\btime (\d+)"),
 }
 _SCORE_PATTERN = re.compile(r"\bscore (cp|mate) (-?\d+)")
+_EVALSTATS_PATTERN = re.compile(r"evalstats mode (\w+) value_evals (\d+) policy_evals (\d+)")
+_MODEL_SHAPE_PATTERN = re.compile(r"\((\d+)b (\d+)c (\d+)a\)")
 # Strong references to background tasks that reap killed engine processes.
 _reapers: Set["asyncio.Task[int]"] = set()
+
+
+@dataclass(frozen=True)
+class SearchOptions:
+    """Evaluation settings for one search. ``neural_weight`` only matters in Hybrid."""
+
+    eval_mode: str = "Classical"
+    neural_weight: int = 50
+    use_policy: bool = False
+
+    @property
+    def needs_model(self) -> bool:
+        return self.eval_mode in MODEL_MODES or self.use_policy
 
 
 class UciEngineProcess:
     """One UCI engine process driven over stdio. Callers serialize access with ``lock``.
 
-    The engine's stderr is discarded: it carries diagnostics only, and an undrained
-    pipe would eventually block the engine.
+    The engine's stderr is discarded: everything the backend needs (including model load
+    errors) is reported on stdout, and an undrained pipe would eventually block the engine.
     """
 
-    def __init__(
-        self,
-        binary_path: str,
-        eval_mode: str = "Classical",
-        model_path: str = "",
-        use_policy: bool = False,
-        neural_weight: int = 50,
-        hash_mb: int = 64,
-    ):
+    def __init__(self, binary_path: str, model_path: str = "", hash_mb: int = 64):
         self.binary_path = binary_path
-        self.eval_mode = eval_mode
         self.model_path = model_path
-        self.use_policy = use_policy
-        self.neural_weight = neural_weight
         self.hash_mb = hash_mb
 
         self.process: Optional[asyncio.subprocess.Process] = None
@@ -47,14 +53,22 @@ class UciEngineProcess:
         self._ready = False
         self.eof = False
         self.model_loaded = False
-        self.fallback_active = False
+        self.model_error: Optional[str] = None
         self.model_details: Dict[str, Any] = {}
+        # Options last sent to the engine, so unchanged ones are not resent before each search.
+        self._options: Optional[SearchOptions] = None
 
     async def start(self, handshake_timeout: float = 5.0) -> bool:
+        """Launches the engine and loads the model if one is configured.
+
+        A model that fails to load leaves the engine usable in Classical mode; the reason
+        is kept in ``model_error``.
+        """
         if not os.path.exists(self.binary_path):
             return False
 
         self.eof = False
+        self._options = None
         # Argument list without a shell; nothing client-supplied reaches the command line.
         try:
             self.process = await asyncio.create_subprocess_exec(
@@ -72,16 +86,12 @@ class UciEngineProcess:
             return False
 
         await self.send_command(f"setoption name Hash value {self.hash_mb}")
-        # ModelPath is set before EvalMode so the mode change finds the model loaded.
-        if self.model_path and os.path.exists(self.model_path):
-            await self.send_command(f"setoption name ModelPath value {os.path.abspath(self.model_path)}")
-        await self.send_command(f"setoption name EvalMode value {self.eval_mode}")
-        await self.send_command(f"setoption name UsePolicy value {'true' if self.use_policy else 'false'}")
-        await self.send_command(f"setoption name NeuralWeight value {self.neural_weight}")
-
         self.model_loaded = False
-        self.fallback_active = False
+        self.model_error = None
         self.model_details = {}
+        if self.model_path:
+            # Sent even if the file looks missing: the engine reports the exact reason.
+            await self.send_command(f"setoption name ModelPath value {os.path.abspath(self.model_path)}")
         await self.send_command("isready")
         deadline = asyncio.get_running_loop().time() + handshake_timeout
         while True:
@@ -89,18 +99,15 @@ class UciEngineProcess:
             if line is None:
                 self.kill()
                 return False
-            if "model loaded:" in line or "loaded model" in line:
+            if line.startswith("info string loaded model"):
                 self.model_loaded = True
-                self.model_details["raw"] = line
-            elif "fallback active" in line or "no valid model" in line:
-                self.fallback_active = True
+                shape = _MODEL_SHAPE_PATTERN.search(line)
+                if shape:
+                    self.model_details = {"blocks": int(shape.group(1)), "channels": int(shape.group(2))}
+            elif line.startswith("info string model error:"):
+                self.model_error = line.split(":", 1)[1].strip() or "unknown error"
             elif line == "readyok":
                 break
-
-        # Neural mode without a model is not a usable engine: report it as not ready.
-        if self.eval_mode == "Neural" and not self.model_loaded:
-            self.kill()
-            return False
 
         self._ready = True
         return True
@@ -136,15 +143,32 @@ class UciEngineProcess:
             if line == token:
                 return True
 
+    async def _configure(self, options: SearchOptions) -> None:
+        previous = self._options
+        if previous is None or previous.eval_mode != options.eval_mode:
+            await self.send_command(f"setoption name EvalMode value {options.eval_mode}")
+        if previous is None or previous.neural_weight != options.neural_weight:
+            await self.send_command(f"setoption name NeuralWeight value {options.neural_weight}")
+        if previous is None or previous.use_policy != options.use_policy:
+            await self.send_command(f"setoption name UsePolicy value {'true' if options.use_policy else 'false'}")
+        self._options = options
+
     async def analyze_position(
-        self, fen: str, depth: int = 8, movetime_ms: Optional[int] = None, timeout: float = 10.0
+        self,
+        fen: str,
+        depth: int = 8,
+        movetime_ms: Optional[int] = None,
+        timeout: float = 10.0,
+        options: SearchOptions = SearchOptions(),
     ) -> Dict[str, Any]:
         """Runs one search. Callers must hold ``lock`` and pass an already validated FEN.
 
+        With both ``depth`` and ``movetime_ms`` the search stops at whichever comes first.
         If the caller is cancelled mid-search the process is killed, so no search output
         can leak into the next job that uses this worker.
         """
         try:
+            await self._configure(options)
             return await self._analyze(fen, depth, movetime_ms, timeout)
         except BaseException:
             self.kill()
@@ -153,11 +177,11 @@ class UciEngineProcess:
     async def _analyze(self, fen: str, depth: int, movetime_ms: Optional[int], timeout: float) -> Dict[str, Any]:
         await self.send_command("ucinewgame")
         await self.send_command(f"position fen {fen}")
-        await self.send_command(f"go movetime {movetime_ms}" if movetime_ms else f"go depth {depth}")
+        await self.send_command(f"go depth {depth}" + (f" movetime {movetime_ms}" if movetime_ms else ""))
 
         result: Dict[str, Any] = {"fen": fen, "best_move": None, "depth": None, "nodes": None,
                                   "nps": None, "time_ms": None, "score_cp": None, "score_mate": None,
-                                  "pv": []}
+                                  "pv": [], "eval_mode": None, "value_evals": None, "policy_evals": None}
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         stopped = False
@@ -176,7 +200,15 @@ class UciEngineProcess:
                     return {"error": "Search timed out before receiving bestmove", "timeout": True}
                 continue
 
-            if line.startswith("info"):
+            if line.startswith("info string evalstats"):
+                stats = _EVALSTATS_PATTERN.search(line)
+                if stats:
+                    result["eval_mode"] = stats.group(1)
+                    result["value_evals"] = int(stats.group(2))
+                    result["policy_evals"] = int(stats.group(3))
+            elif line.startswith("info string"):
+                continue
+            elif line.startswith("info"):
                 for key, pattern in _INFO_PATTERNS.items():
                     match = pattern.search(line)
                     if match:
@@ -227,6 +259,9 @@ class BoundedEnginePool:
     """Fixed number of persistent engine processes behind a bounded wait queue.
 
     Each job holds one worker exclusively, and every analysis starts with ``ucinewgame``.
+    ``eval_mode``, ``use_policy`` and ``neural_weight`` are the defaults for requests that
+    do not choose their own. A request that needs the model while none is loaded is
+    refused; the server-wide default falls back to Classical and reports it.
     """
 
     def __init__(
@@ -253,6 +288,8 @@ class BoundedEnginePool:
 
         self.active_count = 0
         self.waiting_count = 0
+        # Model error from the most recent worker start, kept even when that start failed.
+        self.model_error: Optional[str] = None
         self._workers: List[Optional[UciEngineProcess]] = [None] * self.max_workers
         self._available: asyncio.Queue  # type: ignore[type-arg]
         self._initialised = False
@@ -270,29 +307,47 @@ class BoundedEnginePool:
                 self._available.put_nowait(i)
             self._initialised = True
 
+    def default_options(self, model_loaded: bool) -> SearchOptions:
+        """Server defaults; model-based defaults fall back to Classical without a model."""
+        mode = self.eval_mode if model_loaded or self.eval_mode not in MODEL_MODES else "Classical"
+        return SearchOptions(mode, self.neural_weight, self.use_policy and model_loaded)
+
     async def _worker_for(self, slot: int) -> Optional[UciEngineProcess]:
         worker = self._workers[slot]
         if worker is not None and worker.is_alive():
             return worker
         if worker is not None:
             await worker.close()
-        worker = UciEngineProcess(
-            self.binary_path,
-            eval_mode=self.eval_mode,
-            model_path=self.model_path,
-            use_policy=self.use_policy,
-            neural_weight=self.neural_weight,
-            hash_mb=self.hash_mb,
-        )
-        if not await worker.start():
+        worker = UciEngineProcess(self.binary_path, model_path=self.model_path, hash_mb=self.hash_mb)
+        started = await worker.start()
+        self.model_error = worker.model_error
+        # A server configured for Neural evaluation without a usable model is not ready:
+        # there is no honest default to fall back to.
+        if started and self.eval_mode == "Neural" and not worker.model_loaded:
+            self.model_error = self.model_error or "No model path configured"
+            await worker.close()
+            started = False
+        if not started:
             self._workers[slot] = None
             logger.warning("engine worker %d failed to start", slot)
             return None
         self._workers[slot] = worker
         return worker
 
-    async def ping_readiness(self) -> Tuple[bool, bool, bool, Dict[str, Any]]:
-        """Returns (engine_ready, model_ready, fallback_active, model_details).
+    def _status(self, worker: Optional[UciEngineProcess]) -> Dict[str, Any]:
+        if worker is None:
+            return {"engine_ready": False, "model_ready": False, "fallback_active": False,
+                    "model_error": self.model_error, "model_details": {},
+                    "default_options": self.default_options(False)}
+        defaults = self.default_options(worker.model_loaded)
+        fallback = self.eval_mode != defaults.eval_mode or self.use_policy != defaults.use_policy
+        return {"engine_ready": True, "model_ready": worker.model_loaded, "fallback_active": fallback,
+                "model_error": worker.model_error, "model_details": worker.model_details,
+                "default_options": defaults}
+
+    async def ping_readiness(self) -> Dict[str, Any]:
+        """Engine and model status: engine_ready, model_ready, fallback_active, model_error,
+        model_details and default_options.
 
         Uses a free worker if there is one. When every worker is busy it reports the
         state of the running workers instead of waiting behind analysis jobs.
@@ -302,22 +357,29 @@ class BoundedEnginePool:
             slot = self._available.get_nowait()
         except asyncio.QueueEmpty:
             alive = [w for w in self._workers if w is not None and w.is_alive()]
-            if not alive:
-                return False, False, False, {}
-            return True, alive[0].model_loaded, alive[0].fallback_active, alive[0].model_details
+            return self._status(alive[0] if alive else None)
         try:
-            worker = await self._worker_for(slot)
-            if worker is None:
-                return False, False, False, {}
-            return True, worker.model_loaded, worker.fallback_active, worker.model_details
+            return self._status(await self._worker_for(slot))
         finally:
             self._available.put_nowait(slot)
 
     async def execute_analysis(
-        self, fen: str, depth: int, movetime_ms: Optional[int] = None, timeout: float = 10.0
+        self,
+        fen: str,
+        depth: int,
+        movetime_ms: Optional[int] = None,
+        timeout: float = 10.0,
+        eval_mode: Optional[str] = None,
+        neural_weight: Optional[int] = None,
+        use_policy: Optional[bool] = None,
     ) -> Dict[str, Any]:
-        """Runs one analysis. ``fen`` must already be validated and normalized."""
+        """Runs one analysis. ``fen`` must already be validated and normalized.
+
+        Unset evaluation options take the server defaults.
+        """
         await self._ensure_initialised()
+        if eval_mode is not None and eval_mode not in EVAL_MODES:
+            raise ValueError(f"eval_mode must be one of {EVAL_MODES}, got {eval_mode!r}")
 
         if self._available.empty() and self.waiting_count >= self.max_queue_size:
             return {"error": "Server busy: maximum analysis queue size reached", "queue_full": True}
@@ -333,7 +395,21 @@ class BoundedEnginePool:
             worker = await self._worker_for(slot)
             if worker is None:
                 return {"error": "Engine binary not available or failed to start with requested model"}
-            return await worker.analyze_position(fen, depth=depth, movetime_ms=movetime_ms, timeout=timeout)
+            defaults = self.default_options(worker.model_loaded)
+            options = SearchOptions(
+                eval_mode if eval_mode is not None else defaults.eval_mode,
+                neural_weight if neural_weight is not None else defaults.neural_weight,
+                use_policy if use_policy is not None else defaults.use_policy,
+            )
+            if options.needs_model and not worker.model_loaded:
+                return {"error": "No neural model is loaded", "model_unavailable": True}
+            result = await worker.analyze_position(
+                fen, depth=depth, movetime_ms=movetime_ms, timeout=timeout, options=options
+            )
+            if "error" not in result:
+                result["use_policy"] = options.use_policy
+                result["neural_weight"] = options.neural_weight if result.get("eval_mode") == "Hybrid" else None
+            return result
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - reported as a generic engine failure

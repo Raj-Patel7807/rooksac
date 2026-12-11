@@ -1,8 +1,8 @@
 import os
 import shutil
-from typing import Annotated, List
+from typing import Annotated, List, Literal
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode
 
 
@@ -37,23 +37,25 @@ class Settings(BaseSettings):
 
     # Engine orchestration
     ENGINE_BINARY_PATH: str = resolve_engine_binary()
-    MAX_CONCURRENT_WORKERS: int = int(os.getenv("MAX_CONCURRENT_WORKERS", "4"))
-    JOB_TIMEOUT_SECONDS: float = float(os.getenv("JOB_TIMEOUT_SECONDS", "30.0"))
-    MAX_QUEUE_SIZE: int = int(os.getenv("MAX_QUEUE_SIZE", "100"))
+    # Values are read from the environment and validated here, so a bad setting stops the
+    # server at startup with a clear message instead of misbehaving later.
+    MAX_CONCURRENT_WORKERS: int = Field(default=4, ge=1, le=64)
+    JOB_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0, le=600)
+    MAX_QUEUE_SIZE: int = Field(default=100, ge=0)
 
-    # Engine evaluation mode & model configuration
-    # Modes: Classical, Neural, Hybrid
-    ENGINE_EVAL_MODE: str = os.getenv("ENGINE_EVAL_MODE", "Classical")
+    # Default evaluation for requests that do not choose one. Neural and Hybrid need a model;
+    # without one, Hybrid falls back to Classical (reported by /health) and Neural is not ready.
+    ENGINE_EVAL_MODE: Literal["Classical", "Neural", "Hybrid"] = "Classical"
     # Optional .rks file, set by the operator only; clients can never choose a path.
-    ENGINE_MODEL_PATH: str = os.getenv("ENGINE_MODEL_PATH", "")
-    ENGINE_USE_POLICY: bool = os.getenv("ENGINE_USE_POLICY", "false").lower() in ("true", "1", "yes")
-    ENGINE_NEURAL_WEIGHT: int = int(os.getenv("ENGINE_NEURAL_WEIGHT", "50"))
-    ENGINE_HASH_MB: int = int(os.getenv("ENGINE_HASH_MB", "64"))
+    ENGINE_MODEL_PATH: str = ""
+    ENGINE_USE_POLICY: bool = False
+    ENGINE_NEURAL_WEIGHT: int = Field(default=50, ge=0, le=100)
+    ENGINE_HASH_MB: int = Field(default=64, ge=1, le=1024)
 
     # Quotas and Limits
     MAX_PGN_FILE_SIZE_BYTES: int = 2 * 1024 * 1024  # 2MB
     MAX_ANALYSIS_DEPTH: int = 32
-    MAX_REQUESTS_PER_MINUTE: int = int(os.getenv("MAX_REQUESTS_PER_MINUTE", "120"))
+    MAX_REQUESTS_PER_MINUTE: int = Field(default=120, ge=1)
 
     # Comma-separated lists. NoDecode stops pydantic-settings from parsing these
     # environment values as JSON, which rejected the documented "a,b" form.

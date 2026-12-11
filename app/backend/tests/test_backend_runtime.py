@@ -5,7 +5,10 @@ Tests needing an engine are skipped when none is built.
 """
 
 import asyncio
+import hashlib
 import os
+import struct
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -23,30 +26,56 @@ START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 MATE_IN_ONE = "6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1"
 
 
+def newest_build(stem: str) -> str:
+    """The most recently built binary called ``stem`` in build/ or a build-*/ directory."""
+    candidates = [p for d in [ROOT / "build", *ROOT.glob("build-*")] for p in (d / stem, d / f"{stem}.exe")
+                  if p.is_file()]
+    return str(max(candidates, key=lambda p: p.stat().st_mtime)) if candidates else ""
+
+
 def find_engine() -> str:
-    env = os.getenv("ROOKSAC_ENGINE_BINARY")
-    if env:
-        return env
-    for build in ("build-audit", "build"):
-        for name in ("rooksac.exe", "rooksac"):
-            path = ROOT / build / name
-            if path.exists():
-                return str(path)
-    return ""
+    return os.getenv("ROOKSAC_ENGINE_BINARY") or newest_build("rooksac")
 
 
 def find_probe() -> str:
     """A built binary that exits at once without speaking UCI, to simulate a crashing engine."""
-    for build in ("build-audit", "build"):
-        for name in ("rooksac_nn_probe.exe", "rooksac_nn_probe"):
-            path = ROOT / build / name
-            if path.exists():
-                return str(path)
-    return ""
+    return newest_build("rooksac_nn_probe")
 
 
 ENGINE = find_engine()
 needs_engine = unittest.skipUnless(ENGINE, "engine binary not built")
+
+
+def write_synthetic_model(path: str) -> None:
+    """Writes a valid 1-block, 8-channel .rks model with all-zero weights (see docs/MODEL_FORMAT.md).
+
+    Its outputs are constant, which is enough to check that the engine loads and uses it.
+    """
+    blocks, ch, actions, inputs = 1, 8, 4240, 18
+    floats = (ch * inputs * 9 + ch) + blocks * (2 * ch * ch * 9 + 2 * ch) + (16 * ch + 16) \
+        + (actions * 16 * 64 + actions) + (4 * ch + 4) + (64 * 4 * 64 + 64) + (64 + 1)
+    meta = b'{"synthetic":true}'
+    payload = bytes(4 * floats)
+    header = b"ROOKSAC2" + struct.pack("<6IQ", 2, inputs, blocks, ch, actions, len(meta), len(payload))
+    header += bytes(64 - len(header))
+    body = header + meta + payload
+    with open(path, "wb") as out:
+        out.write(body + hashlib.sha256(body).digest())
+
+
+class TestSettingsValidation(unittest.TestCase):
+    def test_out_of_range_engine_settings_are_rejected(self):
+        from pydantic import ValidationError
+
+        from app.backend.config import Settings
+
+        for env in ({"ENGINE_NEURAL_WEIGHT": "500"}, {"ENGINE_EVAL_MODE": "Magic"},
+                    {"ENGINE_HASH_MB": "0"}, {"MAX_CONCURRENT_WORKERS": "0"}):
+            with patch.dict(os.environ, env), self.assertRaises(ValidationError, msg=str(env)):
+                Settings()
+        with patch.dict(os.environ, {"ENGINE_EVAL_MODE": "Hybrid", "ENGINE_USE_POLICY": "true"}):
+            parsed = Settings()
+        self.assertEqual((parsed.ENGINE_EVAL_MODE, parsed.ENGINE_USE_POLICY), ("Hybrid", True))
 
 
 class TestSettingsFromEnvironment(unittest.TestCase):
@@ -145,14 +174,75 @@ class TestEnginePoolRuntime(unittest.IsolatedAsyncioTestCase):
         neural = BoundedEnginePool(ENGINE, max_workers=1, eval_mode="Neural", model_path="")
         hybrid = BoundedEnginePool(ENGINE, max_workers=1, eval_mode="Hybrid", model_path="")
         try:
-            self.assertEqual(await neural.ping_readiness(), (False, False, False, {}))
-            ready, model_ready, fallback, _ = await hybrid.ping_readiness()
-            self.assertTrue(ready)
-            self.assertFalse(model_ready)
-            self.assertTrue(fallback)
+            state = await neural.ping_readiness()
+            self.assertFalse(state["engine_ready"])
+            self.assertEqual(state["model_error"], "No model path configured")
+            state = await hybrid.ping_readiness()
+            self.assertTrue(state["engine_ready"])
+            self.assertFalse(state["model_ready"])
+            self.assertTrue(state["fallback_active"])
+            self.assertEqual(state["default_options"].eval_mode, "Classical")
+            # The default falls back openly; an explicit model request is refused.
+            result = await hybrid.execute_analysis(MATE_IN_ONE, depth=3, timeout=10)
+            self.assertEqual((result["best_move"], result["eval_mode"], result["value_evals"]), ("a1a8", "Classical", 0))
+            for options in ({"eval_mode": "Neural"}, {"eval_mode": "Hybrid"}, {"use_policy": True}):
+                refused = await hybrid.execute_analysis(MATE_IN_ONE, depth=3, timeout=10, **options)
+                self.assertTrue(refused.get("model_unavailable"), options)
         finally:
             await neural.shutdown()
             await hybrid.shutdown()
+
+    async def test_corrupt_model_reason_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "bad.rks")
+            with open(path, "wb") as out:
+                out.write(b"NOTAMODEL" * 20)
+            pool = BoundedEnginePool(ENGINE, max_workers=1, eval_mode="Hybrid", model_path=path, hash_mb=8)
+            missing = BoundedEnginePool(ENGINE, max_workers=1, eval_mode="Neural",
+                                        model_path=os.path.join(tmp, "missing.rks"), hash_mb=8)
+            try:
+                state = await pool.ping_readiness()
+                self.assertTrue(state["engine_ready"] and state["fallback_active"])
+                self.assertEqual(state["model_error"], "Not a RookSac model file (bad magic)")
+                state = await missing.ping_readiness()
+                self.assertFalse(state["engine_ready"])
+                self.assertEqual(state["model_error"], "Cannot access model file")
+            finally:
+                await pool.shutdown()
+                await missing.shutdown()
+
+    async def test_model_modes_are_selectable_per_request(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "synthetic.rks")
+            write_synthetic_model(path)
+            pool = BoundedEnginePool(ENGINE, max_workers=1, model_path=path, hash_mb=8)
+            try:
+                state = await pool.ping_readiness()
+                self.assertTrue(state["model_ready"])
+                self.assertEqual(state["model_details"], {"blocks": 1, "channels": 8})
+                self.assertIsNone(state["model_error"])
+
+                classical = await pool.execute_analysis(START, depth=2, timeout=10)
+                self.assertEqual((classical["eval_mode"], classical["value_evals"]), ("Classical", 0))
+                neural = await pool.execute_analysis(START, depth=2, timeout=10, eval_mode="Neural")
+                self.assertEqual(neural["eval_mode"], "Neural")
+                self.assertGreater(neural["value_evals"], 0)
+                self.assertEqual(neural["policy_evals"], 0)
+                hybrid = await pool.execute_analysis(START, depth=3, timeout=10, eval_mode="Hybrid",
+                                                     neural_weight=25, use_policy=True)
+                self.assertEqual((hybrid["eval_mode"], hybrid["neural_weight"], hybrid["use_policy"]), ("Hybrid", 25, True))
+                self.assertGreater(hybrid["policy_evals"], 0)
+                # Options do not leak into the next request on the same worker.
+                again = await pool.execute_analysis(START, depth=2, timeout=10)
+                self.assertEqual((again["eval_mode"], again["value_evals"], again["policy_evals"]), ("Classical", 0, 0))
+            finally:
+                await pool.shutdown()
+
+    async def test_time_cap_stops_a_deep_search(self):
+        started = time.monotonic()
+        result = await self.pool.execute_analysis(START, depth=40, movetime_ms=200, timeout=10)
+        self.assertLess(time.monotonic() - started, 3.0)
+        self.assertIsNotNone(result["best_move"])
 
     async def test_unknown_eval_mode_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -165,7 +255,7 @@ class TestEngineStartupFailure(unittest.IsolatedAsyncioTestCase):
         pool = BoundedEnginePool(find_probe(), max_workers=1)
         try:
             started = time.monotonic()
-            self.assertFalse((await pool.ping_readiness())[0])
+            self.assertFalse((await pool.ping_readiness())["engine_ready"])
             self.assertLess(time.monotonic() - started, 3.0)
         finally:
             await pool.shutdown()
@@ -194,12 +284,16 @@ class TestApiRuntime(unittest.TestCase):
             run.assert_not_called()
 
     def test_live_and_ready_endpoints(self):
+        from app.backend.engine_manager import SearchOptions
+
+        def state(ready):
+            return {"engine_ready": ready, "model_ready": False, "fallback_active": False, "model_error": None,
+                    "model_details": {}, "default_options": SearchOptions()}
+
         self.assertEqual(self.client.get("/api/v1/live").json(), {"status": "alive"})
-        with patch("app.backend.routes.pool.ping_readiness", new_callable=AsyncMock,
-                   return_value=(False, False, False, {})):
+        with patch("app.backend.routes.pool.ping_readiness", new_callable=AsyncMock, return_value=state(False)):
             self.assertEqual(self.client.get("/api/v1/ready").status_code, 503)
-        with patch("app.backend.routes.pool.ping_readiness", new_callable=AsyncMock,
-                   return_value=(True, False, False, {})):
+        with patch("app.backend.routes.pool.ping_readiness", new_callable=AsyncMock, return_value=state(True)):
             self.assertEqual(self.client.get("/api/v1/ready").status_code, 200)
 
     def test_rate_limit_returns_429(self):
