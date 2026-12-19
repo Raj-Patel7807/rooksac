@@ -46,6 +46,27 @@ void testColorSymmetry() {
     require(whiteScore == blackScore, "Color-mirrored positions yield identical side-to-move evaluations");
 }
 
+// The tables are written from White's side of the board, so an upside-down table still passes
+// every symmetry test. These checks pin the orientation itself.
+void testPieceSquareOrientation() {
+    const auto& params = eval::defaultParameters();
+    const auto pawn = [&](Square sq) { return params.pstPawn[squareIndex(sq)]; };
+    require(pawn(Square::E4).mg > pawn(Square::E2).mg, "A pawn gains by advancing to the centre");
+    require(pawn(Square::A7).eg > pawn(Square::A2).eg, "A pawn about to promote outscores one at home");
+    const auto& king = params.pstKing;
+    require(king[squareIndex(Square::G1)].mg > king[squareIndex(Square::E3)].mg, "A castled king is safer than an exposed one");
+    require(king[squareIndex(Square::E4)].eg > king[squareIndex(Square::E1)].eg, "The king centralises in the endgame");
+    require(params.pstRook[squareIndex(Square::D7)].mg > params.pstRook[squareIndex(Square::D2)].mg, "Rooks belong on the seventh rank");
+
+    const auto evalWhite = [](const char* fen) {
+        auto pos = Position::fromFen(fen);
+        require(pos.hasValue(), "Orientation FEN parsed");
+        return eval::evaluate(*pos);
+    };
+    require(evalWhite("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1") > 0, "1.e4 improves White's position");
+    require(evalWhite("rnbqkbnr/pppp1ppp/8/4p3/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1") < 0, "...e5 improves Black's position");
+}
+
 void testPawnStructureTerms() {
     const auto& params = eval::defaultParameters();
 
@@ -271,6 +292,7 @@ void testPassedPawnEndgameTerms() {
 int main() {
     testOpeningSymmetry();
     testColorSymmetry();
+    testPieceSquareOrientation();
     testPawnStructureTerms();
     testKingSafetyTerms();
     testBishopPairAndRookActivity();

@@ -110,9 +110,31 @@ void testWinningPawnEndingsPromote() {
     }
 }
 
+/// Textbook king and pawn positions with a known result, and their mirror image for Black.
+void testKingAndPawnTable() {
+    struct Case { const char* fen; bool win; };
+    const Case cases[] = {
+        {"8/8/8/2k5/8/4K3/4P3/8 w - - 0 1", true},    // Ke4 takes a key square
+        {"8/8/8/4k3/8/4K3/4P3/8 w - - 0 1", false},   // Black has the opposition
+        {"8/8/8/4k3/8/4K3/4P3/8 b - - 0 1", true},    // White has the opposition
+        {"4k3/8/4K3/4P3/8/8/8/8 b - - 0 1", true},    // king on the sixth rank always wins
+        {"4k3/4P3/4K3/8/8/8/8/8 b - - 0 1", false},   // stalemate
+        {"k7/8/1K6/P7/8/8/8/8 w - - 0 1", false},     // rook pawn, king in the corner
+        {"8/8/8/8/5k2/8/7P/K7 w - - 0 1", false},     // the king catches the pawn
+        {"8/4p3/4k3/8/2K5/8/8/8 b - - 0 1", true},    // the first case with colours reversed
+    };
+    for (const Case& c : cases) {
+        const Position position = parse(c.fen);
+        const bool strongIsWhite = position.pieces(Color::White, PieceType::Pawn) != 0;
+        const std::int32_t score = eval::evaluate(position) * (strongIsWhite ? 1 : -1);
+        require(c.win ? score > 400 : score == 0, std::string("K+P vs K result: ") + c.fen);
+    }
+}
+
 }  // namespace
 
 int main() {
+    testKingAndPawnTable();
     testBasicMatesAreConverted();
     testWinningPawnEndingsPromote();
     testBishopKnightMate();

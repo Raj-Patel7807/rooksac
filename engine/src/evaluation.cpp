@@ -4,9 +4,11 @@
 #include <array>
 #include <bit>
 #include <cstdlib>
+#include <optional>
 
 #include "rooksac/attacks.hpp"
 #include "rooksac/bitboard.hpp"
+#include "rooksac/kpk.hpp"
 
 namespace rooksac {
 namespace eval {
@@ -29,12 +31,13 @@ constexpr std::int32_t kQueenPhase = 4;
 // Endgame passed-pawn terms (endgame component only).
 constexpr std::int32_t kUnstoppablePasser = 400;
 constexpr std::int32_t kRookBehindPasser = 20;
+constexpr std::int32_t kKnownPawnWin = 500;
 
 EvalParameters initDefaultParameters() noexcept {
     EvalParameters p;
 
-    // Standard simplified evaluation tables (PeSTO / CPW classical PSTs)
-    // 64 values indexed a1..h8 (rank 1 at bottom, rank 8 at top)
+    // PeSTO piece-square tables, laid out as seen from White's side of the board: the first
+    // row is rank 8 and the last is rank 1. The loop below flips them to a1 = 0 indexing.
     constexpr std::int32_t mgPawn[64] = {
           0,   0,   0,   0,   0,   0,   0,   0,
          98, 134,  61,  95,  68, 126,  34, -11,
@@ -161,16 +164,43 @@ EvalParameters initDefaultParameters() noexcept {
         -53, -34, -21, -11, -28, -14, -24, -43
     };
 
-    for (std::size_t i = 0; i < kSquareCount; ++i) {
-        p.pstPawn[i] = Score{mgPawn[i], egPawn[i]};
-        p.pstKnight[i] = Score{mgKnight[i], egKnight[i]};
-        p.pstBishop[i] = Score{mgBishop[i], egBishop[i]};
-        p.pstRook[i] = Score{mgRook[i], egRook[i]};
-        p.pstQueen[i] = Score{mgQueen[i], egQueen[i]};
-        p.pstKing[i] = Score{mgKing[i], egKing[i]};
+    for (std::size_t sq = 0; sq < kSquareCount; ++sq) {
+        const std::size_t i = sq ^ 56U;
+        p.pstPawn[sq] = Score{mgPawn[i], egPawn[i]};
+        p.pstKnight[sq] = Score{mgKnight[i], egKnight[i]};
+        p.pstBishop[sq] = Score{mgBishop[i], egBishop[i]};
+        p.pstRook[sq] = Score{mgRook[i], egRook[i]};
+        p.pstQueen[sq] = Score{mgQueen[i], egQueen[i]};
+        p.pstKing[sq] = Score{mgKing[i], egKing[i]};
     }
 
     return p;
+}
+
+/// Score of king and pawn against king from White's side: 0 for a drawn position, otherwise a
+/// clear win that grows as the pawn advances. Empty for any other material.
+std::optional<std::int32_t> evaluatePawnVersusKing(const Position& position) noexcept {
+    if (std::popcount(position.totalOccupancy()) != 3) {
+        return std::nullopt;
+    }
+    for (const Color strong : {Color::White, Color::Black}) {
+        const Bitboard pawn = position.pieces(strong, PieceType::Pawn);
+        const Bitboard strongKing = position.pieces(strong, PieceType::King);
+        const Bitboard weakKing = position.pieces(opposite(strong), PieceType::King);
+        if (pawn == 0 || strongKing == 0 || weakKing == 0) {
+            continue;
+        }
+        const auto square = [&](Bitboard bb) {
+            const Square sq = static_cast<Square>(std::countr_zero(bb));
+            return strong == Color::White ? sq : mirrorSquare(sq);
+        };
+        if (!kpkIsWin(square(strongKing), square(pawn), square(weakKing), position.sideToMove() == strong)) {
+            return 0;
+        }
+        const std::int32_t score = kKnownPawnWin + 20 * static_cast<std::int32_t>(rankOf(square(pawn)));
+        return strong == Color::White ? score : -score;
+    }
+    return std::nullopt;
 }
 
 }  // namespace
@@ -566,7 +596,16 @@ Score evaluateEndgame(const Position& position, const EvalParameters& params) no
         // 0 when the defending king is on a centre square, 6 in a corner.
         const int centreDistance = std::max(3 - wf, wf - 4) + std::max(3 - wr, wr - 4);
         const int kingDistance = std::abs(wf - sf) + std::abs(wr - sr);
-        const std::int32_t bonus = 10 * centreDistance + 4 * (14 - kingDistance);
+        std::int32_t bonus = 10 * centreDistance + 4 * (14 - kingDistance);
+        // Bishop and knight only mate in a corner of the bishop's colour. These diagonal distances
+        // are 7 in the two right corners and 0 in the two wrong ones.
+        const Bitboard bishop = position.pieces(strong, PieceType::Bishop);
+        if (std::popcount(position.totalOccupancy()) == 4 && std::popcount(bishop) == 1 &&
+            position.pieces(strong, PieceType::Knight) != 0) {
+            const bool darkBishop = (bishop & kDarkSquares) != 0;
+            bonus += 60 * (darkBishop ? std::abs(wf + wr - 7) : std::abs(wf - wr)) +
+                     10 * (14 - kingDistance);
+        }
         if (strong == Color::White) {
             score.eg += bonus;
         } else {
@@ -666,6 +705,10 @@ EvalBreakdown evaluateBreakdown(const Position& position, const EvalParameters& 
 }
 
 std::int32_t evaluate(const Position& position, const EvalParameters& params) noexcept {
+    if (const auto known = evaluatePawnVersusKing(position)) {
+        return *known;
+    }
+
     Score totalScore{};
 
     // 1. Material and Piece-Square Tables
@@ -683,7 +726,7 @@ std::int32_t evaluate(const Position& position, const EvalParameters& params) no
     // 5. Endgame technique
     totalScore += evaluateEndgame(position, params);
 
-    // 5. Game phase and tapered interpolation
+    // 6. Game phase and tapered interpolation
     const std::int32_t phase = calculateGamePhase(position);
     return blendScore(totalScore, phase);
 }

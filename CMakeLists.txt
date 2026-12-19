@@ -62,6 +62,7 @@ add_library(rooksac_core
     engine/src/attacks.cpp
     engine/src/benchmark.cpp
     engine/src/evaluation.cpp
+    engine/src/kpk.cpp
     engine/src/legal_movegen.cpp
     engine/src/match.cpp
     engine/src/material.cpp
