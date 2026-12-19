@@ -16,9 +16,11 @@ services:
             - ENGINE_MODEL_PATH=${ENGINE_MODEL_PATH:-}
             - ENGINE_USE_POLICY=${ENGINE_USE_POLICY:-false}
             - ENGINE_NEURAL_WEIGHT=${ENGINE_NEURAL_WEIGHT:-50}
-            - MAX_CONCURRENT_WORKERS=4
-            - JOB_TIMEOUT_SECONDS=30.0
-            - ALLOWED_ORIGINS=http://localhost:8080,http://127.0.0.1:8080,http://localhost:3000,http://127.0.0.1:3000
+            - ENGINE_HASH_MB=${ENGINE_HASH_MB:-64}
+            - MAX_CONCURRENT_WORKERS=${MAX_CONCURRENT_WORKERS:-4}
+            - JOB_TIMEOUT_SECONDS=${JOB_TIMEOUT_SECONDS:-30}
+            - MAX_REQUESTS_PER_MINUTE=${MAX_REQUESTS_PER_MINUTE:-120}
+            - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080,http://localhost:3000,http://127.0.0.1:3000}
             # Only the frontend's nginx (fixed address below) may set X-Forwarded-For, so each
             # browser gets its own rate-limit window.
             - TRUSTED_PROXIES=172.28.0.10

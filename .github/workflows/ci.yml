@@ -111,8 +111,8 @@ jobs:
               working-directory: app/frontend
               run: npm run build
 
-    docker-backend-build:
-        name: Docker Backend Build Smoke
+    docker-build:
+        name: Docker Image Build Smoke
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v4
@@ -127,3 +127,11 @@ jobs:
                   file: deploy/docker/Dockerfile.backend
                   push: false
                   tags: rooksac-backend:ci-test
+
+            - name: Build Frontend Production Image
+              uses: docker/build-push-action@v5
+              with:
+                  context: .
+                  file: deploy/docker/Dockerfile.frontend
+                  push: false
+                  tags: rooksac-frontend:ci-test

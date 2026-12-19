@@ -133,7 +133,7 @@ verify-model: build ## Re-check C++/PyTorch parity for a run: make verify-model 
 
 match: build ## Match vs another build: make match BASELINE=<engine binary> [PAIRS=30 TC=5+0.05]
 	@[ -n "$(BASELINE)" ] || { echo "Set BASELINE=<path to the baseline engine binary>"; exit 1; }
-	$(SH) $(UV) run python tools/run_match.py --binary-a "$(ENGINE)" --binary-b "$(BASELINE)" \
+	$(SH) $(UV) run python -m tools.run_match --binary-a "$(ENGINE)" --binary-b "$(BASELINE)" \
 		--mode-a classical --mode-b classical --pairs $(PAIRS) --tc $(TC) --concurrency $(JOBS) \
 		--output-dir research/experiments/match-latest
 
