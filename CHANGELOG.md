@@ -16,6 +16,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **ML:** a small value network trained on Stockfish-evaluated Lichess positions replaces the CNN
   for leaf scores. A pilot network is about level with Classical; the full run is still to come. `.rks` format version 3 (version 2 still loads). New pipeline stages
   `value_data` and `value_train`.
+- **Training data:** the default config uses all twelve 2014 archives for both networks, with the game
+  cap shared evenly between months. The value network now skips short, bullet, abandoned, mismatched
+  and repeated games (`[value_filters]`); `max_rating_gap` is new. `train.log_every` and
+  `value.skip_opening_ply` are gone (the latter moved to `[value_filters]`).
+- **Training logs:** each stage explains itself and shows progress, speed and time left. A native probe
+  that cannot start is reported before training and not after it.
+- **Fixed:** the pipeline test failed in CI, where no engine is built. The model checksum in the report
+  is now that of the file, so `sha256sum` confirms it.
 - **Analysis:** results stream after every finished depth.
 - **Frontend:** every page redesigned around a scoresheet identity with a new logo, typeface and
   dark and light palettes. Home replays Kasparov v Topalov 1999. Seven lessons. Delete asks for

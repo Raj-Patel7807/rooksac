@@ -8,8 +8,10 @@ import chess
 import numpy as np
 import torch
 
-from research.nn.value_data import CP_LIMIT, NO_PIECE, VALUE_DTYPE, extract_value_data, game_records, load_split, parse_eval, piece_features
+from research.nn.value_data import (CP_LIMIT, NO_PIECE, VALUE_DTYPE, extract_value_data, game_records, game_rejection,
+                                    load_split, parse_eval, piece_features)
 from research.nn.value_net import ValueNet, load_value_net, targets, train_value_net
+from tools.pgn_extract import GameFilter
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "lichess_2014-01_first300.pgn.zst")
 
@@ -34,6 +36,33 @@ class TestValueData(unittest.TestCase):
         records = list(game_records(moves, "1-0", skip_opening_ply=0))
         # Dropped: after 1...d5 (a capture follows), after 3.Bb5+ (check), the last move (nothing follows).
         self.assertEqual([(white, cp, result) for _, white, cp, result in records], [(0, 20, 1), (0, 40, 1), (1, 60, 1)])
+
+    def test_meaningless_games_are_rejected(self):
+        moves = "1. e4 { [%eval 0.2] } 1... e5 { [%eval 0.2] } 2. Nf3?! { [%eval 0.1] } 2... Nc6 { [%eval 0.2] } 1-0"
+        filters = GameFilter(min_ply=4, min_rating=1200, max_rating_gap=400, time_controls=["blitz"])
+
+        def reason(movetext=moves, **changes):
+            headers = {"Event": "Rated Blitz game", "Result": "1-0", "WhiteElo": "1500", "BlackElo": "1600",
+                       "TimeControl": "300+0", "Termination": "Normal", **changes}
+            text = "".join(f'[{k} "{v}"]\n' for k, v in headers.items()) + "\n" + movetext
+            return game_rejection(text, movetext, filters)[0]
+
+        self.assertIsNone(reason())
+        self.assertEqual(reason(moves.replace("2... Nc6 { [%eval 0.2] } ", "")), "too_few_ply")
+        self.assertEqual(reason(TimeControl="60+0"), "time_control_filtered")
+        self.assertEqual(reason(Termination="Abandoned"), "termination_filtered")
+        self.assertEqual(reason(WhiteElo="1100"), "below_min_rating")
+        self.assertEqual(reason(BlackElo="2000"), "rating_gap")
+        self.assertEqual(reason(FEN="4k3/8/8/8/8/8/8/4K3 w - - 0 1"), "custom_start_position")
+        self.assertEqual(reason(Result="*"), "unknown_result")
+
+    def test_every_game_is_kept_or_counted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            counts = extract_value_data([FIXTURE], tmp, filters=GameFilter(min_ply=60), seed=42, train_ratio=0.6,
+                                        val_ratio=0.2, workers=1)
+        self.assertGreater(counts["games_used"], 0)
+        self.assertEqual(counts["games_used"] + sum(counts["rejections"].values()), counts["games_read"])
+        self.assertGreater(counts["rejections"]["too_few_ply"], 0)
 
     def test_sparse_layer_matches_embedding_bag(self):
         model = ValueNet(hidden=8)
@@ -80,7 +109,7 @@ class TestValueNet(unittest.TestCase):
 
     def test_training_learns_and_reloads(self):
         with tempfile.TemporaryDirectory() as tmp:
-            counts = extract_value_data([FIXTURE], tmp, skip_opening_ply=6, seed=42, train_ratio=0.6, val_ratio=0.2, workers=1)
+            counts = extract_value_data([FIXTURE], tmp, filters=GameFilter(skip_opening_ply=6), seed=42, train_ratio=0.6, val_ratio=0.2, workers=1)
             self.assertEqual(counts["train"], len(load_split(tmp, "train")))
             path = os.path.join(tmp, "best.pt")
             result = train_value_net(tmp, path, hidden=16, epochs=3, batch_size=64, lr=5e-3, result_weight=0.2, seed=1)

@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 import os
 import time
+import warnings
 from typing import Dict
 
 import numpy as np
@@ -20,6 +21,7 @@ import torch
 import torch.nn as nn
 
 from research.nn.value_data import NO_PIECE, load_split
+from research.progress import Progress, duration
 
 CP_PER_LOGIT = 800.0 / math.log(10.0)  # matches centipawns = 400 * log10((1 + v) / (1 - v))
 OUTPUT_BUCKETS = 8
@@ -43,8 +45,10 @@ class _SparseSum(torch.autograd.Function):
 
 def _ones(starts: np.ndarray, indices: np.ndarray, shape) -> torch.Tensor:
     """Sparse matrix of ones in CSR form."""
-    return torch.sparse_csr_tensor(torch.from_numpy(starts.astype(np.int32)), torch.from_numpy(indices.astype(np.int32)),
-                                   torch.ones(len(indices)), shape, check_invariants=False)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="Sparse CSR tensor support is in beta")
+        return torch.sparse_csr_tensor(torch.from_numpy(starts.astype(np.int32)), torch.from_numpy(indices.astype(np.int32)),
+                                       torch.ones(len(indices)), shape, check_invariants=False)
 
 
 class ValueNet(nn.Module):
@@ -117,12 +121,16 @@ def train_value_net(data_dir: str, output: str, *, hidden: int, epochs: int, bat
     """Trains on every record for `epochs` passes and keeps the epoch with the best validation error."""
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
+    print("  Loading the positions into memory...", flush=True)
     train, val = load_split(data_dir, "train"), load_split(data_dir, "val")
+    print(f"  {len(train):,} positions to learn from, {len(val):,} held back to check progress. The network sees all "
+          f"of them {epochs} times (epochs).", flush=True)
     model = ValueNet(hidden)
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
     steps = epochs * math.ceil(len(train) / batch_size)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, steps, eta_min=lr / 100)
     history, best = [], math.inf
+    progress = Progress("Training")
     for epoch in range(1, epochs + 1):
         started, total = time.time(), 0.0
         model.train()
@@ -135,14 +143,19 @@ def train_value_net(data_dir: str, output: str, *, hidden: int, epochs: int, bat
             optimizer.step()
             scheduler.step()
             total += loss.item() * len(batch)
-            step = i // batch_size + 1
-            if step % 500 == 0:
-                print(f"    step {step}/{steps // epochs}, {time.time() - started:.0f}s", flush=True)
+            seen = i + len(batch)
+            progress.update(((epoch - 1) * len(train) + seen) / (epochs * len(train)),
+                            f"epoch {epoch} of {epochs} | {seen / max(time.time() - started, 1e-9):,.0f} positions/s | "
+                            f"error {total / seen:.4f}", force=seen == len(train))
         metrics = evaluate_value_net(model, val)
         history.append({"epoch": epoch, "train_loss": total / len(train), **metrics})
-        print(f"  value epoch {epoch}/{epochs}: train {total / len(train):.5f}, val vs engine "
-              f"{metrics['mse_vs_engine']:.5f}, {time.time() - started:.0f}s", flush=True)
-        if metrics["mse_vs_engine"] < best:
+        improved = metrics["mse_vs_engine"] < best
+        print(f"  Epoch {epoch} of {epochs} done in {duration(time.time() - started)}. On held-back positions: error "
+              f"{metrics['mse_vs_engine']:.4f} (lower is better; always guessing the average scores "
+              f"{metrics['mse_vs_engine_constant']:.4f}), typically {metrics['median_cp_error_within_300cp'] / 100:.2f} "
+              f"pawns away from Stockfish. {'Best so far, saved.' if improved else 'No improvement, not saved.'}",
+              flush=True)
+        if improved:
             best = metrics["mse_vs_engine"]
             os.makedirs(os.path.dirname(os.path.abspath(output)), exist_ok=True)
             torch.save({"hidden": hidden, "epoch": epoch, "model_state_dict": model.state_dict()}, output)

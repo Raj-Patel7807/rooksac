@@ -14,7 +14,7 @@ import chess
 
 from research.nn.features import decode_move, encode_move, parse_uci_move
 from research.nn.dataset import StreamingShardDataset
-from tools.pgn_extract import GameFilter, extract_dataset, time_control_category
+from tools.pgn_extract import GameFilter, extract_dataset, iter_game_texts, open_pgn_text, time_control_category
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "lichess_2014-01_first300.pgn.zst")
 
@@ -168,6 +168,20 @@ class TestStreamingExtraction(unittest.TestCase):
         self.assertEqual(time_control_category("1800+30"), "classical")
         self.assertEqual(time_control_category("-"), "correspondence")
         self.assertEqual(time_control_category("?"), "unknown")
+
+    def test_max_games_is_shared_between_archives(self):
+        with open_pgn_text(FIXTURE) as handle:
+            games = list(iter_game_texts(handle))
+        paths = []
+        for name, part in (("january", games[:5]), ("february", games[5:150]), ("march", games[150:])):
+            paths.append(os.path.join(self.tmp.name, f"{name}.pgn"))
+            with open(paths[-1], "w", encoding="utf-8") as f:
+                f.write("\n".join(part))
+        manifest = extract_dataset(paths, self.out("shared"), GameFilter(min_ply=1), max_games=60)
+        kept = [i["games_accepted"] for i in manifest["inputs"]]
+        self.assertEqual(sum(kept), 60)
+        self.assertLessEqual(kept[0], 5)  # too small for its share of 20
+        self.assertLessEqual(abs(kept[1] - kept[2]), 1)  # the others make up for it equally
 
 
 if __name__ == "__main__":

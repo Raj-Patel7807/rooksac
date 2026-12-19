@@ -1,7 +1,7 @@
 """End-to-end test of the one-command pipeline on the bundled fixture (smoke test).
 
 The native verify stage needs `rooksac_nn_probe`; when it is not built (and ROOKSAC_NN_PROBE
-is unset) the test runs every stage up to export and checks verify fails clearly.
+is unset) the test runs every stage up to export and checks that verify and run fail clearly.
 """
 
 import contextlib
@@ -10,6 +10,7 @@ import json
 import os
 import tempfile
 import unittest
+import unittest.mock
 
 from research import pipeline
 from research.tests.test_native_parity import find_probe
@@ -56,6 +57,25 @@ class TestPipeline(unittest.TestCase):
             self.assertTrue(manifest["smoke_test"])
             with open(os.path.join(self.run_dir, "report.md"), encoding="utf-8") as f:
                 self.assertIn("SMOKE TEST", f.read())
+
+    def test_missing_probe_fails_before_any_work(self):
+        missing = os.path.join(self.tmp.name, "no_such_probe")
+        output = os.path.join(self.tmp.name, "no_probe")
+        with unittest.mock.patch.dict(os.environ, {"ROOKSAC_NN_PROBE": missing}):
+            code, out = run_cli("run", "--smoke-test", "--output", output)
+            self.assertEqual(code, 1)
+            self.assertIn("Native probe not found", out)
+            self.assertFalse(os.path.exists(os.path.join(output, "stages")))
+            code, out = run_cli("verify", "--smoke-test", "--force", "--output", self.run_dir)
+        self.assertEqual(code, 1)
+        self.assertIn("Native probe not found", out)
+
+    def test_logs_explain_each_stage(self):
+        out = "".join(text for _, text in self.outputs)
+        for stage in pipeline.STAGES[: pipeline.STAGES.index("verify")]:
+            self.assertIn(pipeline.STAGE_TEXT[stage], out)
+        self.assertIn("games kept", out)
+        self.assertIn("too short", out)
 
     def test_rerun_skips_completed_stages(self):
         code, out = run_cli("train", "--smoke-test", "--output", self.run_dir)

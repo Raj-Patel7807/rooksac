@@ -29,7 +29,7 @@ import random
 import subprocess
 import sys
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 import torch
@@ -40,6 +40,7 @@ from torch.utils.data import DataLoader, IterableDataset
 from research.nn.dataset import ShardedChessDataset
 from research.nn.features import VOCAB_SIZE, VOCAB_VERSION
 from research.nn.model import PolicyValueNet
+from research.progress import Progress, duration
 
 MODEL_SCHEMA_VERSION = "2.0.0"
 FEATURE_SCHEMA = "(18, 8, 8) [pieces: 12, stm: 1, castling: 4, ep: 1]"
@@ -96,7 +97,7 @@ def train_epoch(
     grad_clip: float = 1.0,
     device: torch.device = torch.device("cpu"),
     scaler: Optional["torch.amp.GradScaler"] = None,
-    log_every: int = 0,
+    on_progress: Optional[Callable[[int, str], None]] = None,
 ) -> Tuple[float, float, float, float]:
     """Runs a single training epoch.
 
@@ -110,7 +111,7 @@ def train_epoch(
     total_samples = 0
 
     started = time.time()
-    for step, (x, target_policy, target_val) in enumerate(loader, start=1):
+    for x, target_policy, target_val in loader:
         x = x.to(device, non_blocking=True)
         target_policy = target_policy.to(device, non_blocking=True)
         target_val = target_val.to(device, non_blocking=True)
@@ -147,9 +148,9 @@ def train_epoch(
         preds = torch.argmax(p_logits, dim=-1)
         correct_policy += (preds == target_policy).sum().item()
         total_samples += batch_size
-        if log_every and step % log_every == 0:
+        if on_progress is not None:
             rate = total_samples / max(time.time() - started, 1e-9)
-            print(f"  step {step}: loss {total_loss / total_samples:.4f}, {rate:.0f} positions/s", flush=True)
+            on_progress(total_samples, f"{rate:,.0f} positions/s | guesses the played move {correct_policy / total_samples:.1%}")
 
     if total_samples == 0:
         raise ValueError("Cannot train on an empty DataLoader.")
@@ -322,7 +323,6 @@ def run_training_pipeline(
     dataset_manifest_checksum: Optional[str] = None,
     device: str = "auto",
     amp: bool = True,
-    log_every: int = 0,
 ) -> Dict[str, Any]:
     """Executes the complete supervised training pipeline.
 
@@ -424,7 +424,10 @@ def run_training_pipeline(
         ])
 
     metrics_history = []
-    print(f"Starting training on {device} (Epochs: {start_epoch}..{epochs}, Train samples: {len(train_dataset)}, Val: {len(val_dataset)})")
+    print(f"  Training on {device}: {len(train_dataset):,} positions to learn from, {len(val_dataset):,} held back to check "
+          f"progress. Epochs {start_epoch} to {epochs}; one epoch is one pass over all positions.", flush=True)
+    progress = Progress("Training")
+    epochs_to_run = max(1, epochs - start_epoch + 1)
     if is_smoke_test:
         print(">>> WARNING: RUNNING IN EXPLICIT --smoke-test MODE. FIXTURE MODEL ONLY! <<<")
 
@@ -444,7 +447,9 @@ def run_training_pipeline(
             grad_clip=grad_clip,
             device=device,
             scaler=scaler,
-            log_every=log_every,
+            on_progress=lambda seen, detail: progress.update(
+                (epoch - start_epoch + seen / len(train_dataset)) / epochs_to_run,
+                f"epoch {epoch} of {epochs} | {detail}", force=seen >= len(train_dataset)),
         )
 
         val_metrics = evaluate_dataset(
@@ -481,9 +486,9 @@ def run_training_pipeline(
         csv_file.flush()
 
         print(
-            f"Epoch {epoch:02d}/{epochs:02d} [{elapsed}s] - "
-            f"TrLoss: {tr_loss:.4f} TrAcc: {tr_acc:.2%} | "
-            f"ValLoss: {val_metrics['total_loss']:.4f} Top1: {val_metrics['policy_top1_acc']:.2%} Top3: {val_metrics['policy_top3_acc']:.2%} VMSE: {val_metrics['value_mse']:.4f}"
+            f"  Epoch {epoch} of {epochs} done in {duration(elapsed)}. On held-back games: first guess is the played move "
+            f"{val_metrics['policy_top1_acc']:.1%} of the time, in its top three {val_metrics['policy_top3_acc']:.1%}; "
+            f"loss {val_metrics['total_loss']:.4f} (training {tr_loss:.4f}, lower is better).", flush=True
         )
 
         # Best model selection by validation total loss
@@ -502,7 +507,7 @@ def run_training_pipeline(
                 config=training_config,
                 metadata={**base_metadata, "best_metrics": epoch_record},
             )
-            print(f"  * New best validation loss: {best_val_loss:.4f} -> Saved {best_ckpt_path}")
+            print("  Best so far, saved.", flush=True)
         else:
             patience_counter += 1
 
@@ -518,7 +523,7 @@ def run_training_pipeline(
             metadata={**base_metadata, "last_metrics": epoch_record},
         )
         if not improved and patience_counter >= patience:
-            print(f"Early stopping triggered at epoch {epoch} (patience={patience})")
+            print(f"  Stopping early: no improvement for {patience} epochs.", flush=True)
             break
 
     csv_file.close()
@@ -561,7 +566,7 @@ def run_training_pipeline(
     summary_path = os.path.join(output_dir, "training_summary.json")
     with open(summary_path, "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)
-    print(f"Training run completed. Summary saved to {summary_path}")
+    print(f"  Training finished. Summary: {summary_path}", flush=True)
 
     return summary
 

@@ -211,7 +211,7 @@ Balanced openings, each played once with each colour, at 5 seconds + 0.05 s per 
 ### What the numbers mean
 
 - **Classical is the default.** It needs no model file, and no neural mode has been shown to beat it.
-- **The value network is a pilot.** It was trained for one short pass to prove the design. The network used before it lost clearly to Classical; this one is about level. A full run on 64 million positions is prepared but has not been done, so there are no results for it.
+- **The value network is a pilot.** It was trained for one short pass to prove the design. The network used before it lost clearly to Classical; this one is about level. A full run on all of 2014 is the next step.
 - **No Elo rating against other engines has been measured**, so none is claimed. The six levels in the app are search depths, not ratings.
 
 ## Quick start
@@ -319,7 +319,12 @@ The run folder gets:
 - metrics and checkpoints
 - the model file `model/rooksac_policy_value.rks`
 
-On the laptop CPU above, the policy network took about 35 minutes (40,000 games, 3 epochs). The value network trains on about 160,000 positions per second, so one pass over 64 million positions takes roughly seven minutes. The policy network uses a CUDA GPU when one is available; the value network trains on the CPU. [docs/ML.md](docs/ML.md) explains every stage and metric.
+The default config is meant for all twelve archives of 2014 and an overnight run on a laptop CPU:
+- every month contributes to both networks
+- games that teach little are left out: shorter than 10 moves, bullet, abandoned, badly mismatched, duplicated
+- the log explains each step in plain words, with progress, speed and the time left
+
+The policy network uses a CUDA GPU when one is available; the value network trains on the CPU. [docs/ML.md](docs/ML.md) explains every stage and metric.
 
 ## Testing
 
@@ -327,7 +332,7 @@ On the laptop CPU above, the policy network took about 35 minutes (40,000 games,
 | --- | --- | --- |
 | Engine (15 suites) | rules, perft, hashing, search, tactics, endgames, UCI, time control, model loading | `ctest --test-dir build` |
 | Backend (35 tests) | API, validation, rate limit, worker pool, timeouts, cancellation, crashes, eval modes, using real engine processes | `uv run python -m unittest discover -s app/backend/tests` |
-| ML pipeline (46 tests) | features, move encoding, dataset, training, export, a full smoke run, C++ parity | `uv run python -m unittest discover -s research/tests` |
+| ML pipeline (51 tests) | features, move encoding, dataset, training, export, a full smoke run, C++ parity | `uv run python -m unittest discover -s research/tests` |
 | Tools (7 tests) | model download checks, Dockerfiles | `uv run python -m unittest discover -s tools/tests` |
 | Frontend (58 tests) | rules, clocks, premoves, annotations, settings, lessons, the play flow | `cd app/frontend && npm test` |
 | End-to-end (10 tests) | a real browser against the real backend and engine: play, checkmate, promotion, analysis, pages, settings, phone layout | `cd app/frontend && npm run e2e` |

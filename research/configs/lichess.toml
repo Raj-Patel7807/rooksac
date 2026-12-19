@@ -5,15 +5,18 @@
 # Paths are relative to the directory you run the command from (the repository root).
 # Put downloaded archives in research/data/lichess/ (git-ignored) or pass --input <files>.
 #
-# Sized for a CPU-only laptop: about 40k games, roughly 0.8M positions, 3 epochs of a
-# 4-block, 32-channel network (about an hour on a 12-thread CPU). Raise data.max_games,
-# model size and epochs on a machine with a CUDA GPU.
+# Two networks are trained from the same archives, and every archive contributes to both:
+#   1. the move (policy) network learns which moves strong players choose;
+#   2. the value network learns to judge positions from Stockfish scores stored in the games.
+#
+# Sized for the twelve archives of 2014 (2 GB) on a CPU-only laptop: expect an overnight run.
+# For a quicker one lower data.max_games and value.epochs. --resume continues after a stop.
 
 [data]
-inputs = ["research/data/lichess/*.pgn.zst"]
+inputs = ["research/data/lichess/*.pgn.zst"]      # every month that is in the folder
 source_name = "Lichess standard rated games"
 license = "CC0 1.0 (database.lichess.org)"
-max_games = 40000          # accepted games; reading stops once reached
+max_games = 240000         # games for the move network, shared evenly: 20,000 from each of 12 months
 workers = 8                # parser processes
 shard_size = 100000        # positions per shard file
 seed = 42                  # split and sampling seed
@@ -21,15 +24,17 @@ train_ratio = 0.9
 val_ratio = 0.05
 test_ratio = 0.05
 
+# Which games the move network learns from. Games that fail a rule are counted in the log.
 [filters]
 rated_only = true
 time_controls = ["blitz", "rapid", "classical"]   # bullet games are noisy move choices
 min_rating = 1800          # both players
 max_rating = 3500
+max_rating_gap = 400       # a much stronger player wins whatever is played
 results = ["1-0", "0-1", "1/2-1/2"]
-exclude_terminations = ["Abandoned", "Rules infraction"]
-min_ply = 20
-max_ply = 300
+exclude_terminations = ["Abandoned", "Rules infraction"]   # player left, or cheating was found
+min_ply = 20               # a ply is one player's move: shorter than 10 full moves is dropped
+max_ply = 300              # longer games are mostly shuffling
 skip_opening_ply = 8       # opening moves are mostly memorised
 sample_rate = 0.3          # keep about 30% of positions per game
 max_positions_per_game = 24
@@ -48,18 +53,16 @@ patience = 2               # epochs without validation improvement before stoppi
 shuffle_buffer = 200000    # positions held for shuffling (about 0.5 GB)
 num_workers = 0            # DataLoader workers; data loading is not the bottleneck on CPU
 device = "auto"            # auto | cpu | cuda
-log_every = 500            # batches between progress lines
 
 [evaluate]
-max_positions = 20000      # test positions scored (legal-move metrics replay every board)
+max_positions = 250000     # test positions scored; high enough to reach every month
 batch_size = 512
 
 # The value network used for leaf scores. It learns from positions that Lichess already analysed
-# with Stockfish ([%eval] comments), so it wants more archives than the policy network: about 13%
-# of games carry them. Empty inputs means the [data] archives.
+# with Stockfish ([%eval] comments, about 13% of the 2014 games). It uses all of them that pass
+# [value_filters]; data.max_games does not limit it. Empty inputs means the [data] archives.
 [value]
 inputs = []
-skip_opening_ply = 6
 train_ratio = 0.96
 val_ratio = 0.02
 hidden = 256               # units per side; must be a multiple of 8
@@ -67,6 +70,18 @@ epochs = 8
 batch_size = 16384
 lr = 0.002                 # falls to 1% of this along a cosine curve
 result_weight = 0.2        # share of the game result in the target; the rest is the evaluation
+
+# Which analysed games the value network learns from. Ratings matter less here, because the scores
+# come from Stockfish and not from the players.
+[value_filters]
+rated_only = true
+time_controls = ["blitz", "rapid", "classical"]   # the clock, not the position, decides bullet games
+min_rating = 1200          # both players
+max_rating_gap = 400
+exclude_terminations = ["Abandoned", "Rules infraction"]
+min_ply = 20
+max_ply = 300
+skip_opening_ply = 6
 
 [verify]
 probe = "build/rooksac_nn_probe"   # native probe built with the engine (.exe added on Windows)

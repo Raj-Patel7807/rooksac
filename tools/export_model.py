@@ -255,7 +255,7 @@ def export_rks(
                 pass
         raise
 
-    print(f"Successfully exported {out_path} (blocks={num_blocks}, channels={channels}, sha256={hasher.hexdigest()[:16]}...)")
+    print(f"  Exported {out_path} (blocks={num_blocks}, channels={channels})")
     return hasher.hexdigest()
 
 

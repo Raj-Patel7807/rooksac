@@ -31,8 +31,21 @@ import tomllib
 from importlib import metadata as importlib_metadata
 from typing import Any, Callable, Dict, List, Optional
 
+from research.progress import Progress, duration, print_rejections
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STAGES = ("validate", "extract", "train", "evaluate", "value_data", "value_train", "export", "verify", "report")
+STAGE_TEXT = {
+    "validate": "Checking that every game archive is present and readable.",
+    "extract": "Choosing good human games from every archive, for the network that suggests moves.",
+    "train": "Teaching the move network to guess what strong players played.",
+    "evaluate": "Testing the move network on games it has never seen.",
+    "value_data": "Collecting positions with Stockfish scores, for the network that judges who is better.",
+    "value_train": "Teaching the value network to judge positions the way Stockfish does.",
+    "export": "Packing both networks into one model file for the engine.",
+    "verify": "Checking that the C++ engine computes the same numbers as Python.",
+    "report": "Writing the report.",
+}
 SMOKE_FIXTURE = os.path.join(ROOT, "research", "tests", "fixtures", "lichess_2014-01_first300.pgn.zst")
 
 DEFAULT_CONFIG: Dict[str, Dict[str, Any]] = {
@@ -53,6 +66,7 @@ DEFAULT_CONFIG: Dict[str, Dict[str, Any]] = {
         "time_controls": ["blitz", "rapid", "classical"],
         "min_rating": 1800,
         "max_rating": None,
+        "max_rating_gap": None,
         "results": ["1-0", "0-1", "1/2-1/2"],
         "exclude_terminations": ["Abandoned", "Rules infraction"],
         "date_from": None,
@@ -74,12 +88,10 @@ DEFAULT_CONFIG: Dict[str, Dict[str, Any]] = {
         "shuffle_buffer": 200_000,
         "num_workers": 0,
         "device": "auto",
-        "log_every": 500,
     },
     "evaluate": {"max_positions": 50_000, "batch_size": 512},
     "value": {
         "inputs": [],  # archives with [%eval] comments; empty means data.inputs
-        "skip_opening_ply": 6,
         "train_ratio": 0.96,
         "val_ratio": 0.02,
         "hidden": 256,
@@ -87,6 +99,17 @@ DEFAULT_CONFIG: Dict[str, Dict[str, Any]] = {
         "batch_size": 16_384,
         "lr": 2e-3,
         "result_weight": 0.2,
+    },
+    "value_filters": {
+        "rated_only": True,
+        "time_controls": ["blitz", "rapid", "classical"],
+        "min_rating": 1200,
+        "max_rating": None,
+        "max_rating_gap": 400,
+        "exclude_terminations": ["Abandoned", "Rules infraction"],
+        "min_ply": 20,
+        "max_ply": 300,
+        "skip_opening_ply": 6,
     },
     "verify": {"probe": "build/rooksac_nn_probe", "positions": 64},
 }
@@ -97,15 +120,19 @@ SMOKE_OVERRIDES: Dict[str, Dict[str, Any]] = {
     "filters": {"min_rating": None, "time_controls": None, "min_ply": 10, "skip_opening_ply": 4,
                 "sample_rate": 1.0, "max_positions_per_game": None},
     "model": {"blocks": 1, "channels": 16},
-    "train": {"epochs": 2, "batch_size": 64, "shuffle_buffer": 2_000, "patience": 2, "log_every": 0},
+    "train": {"epochs": 2, "batch_size": 64, "shuffle_buffer": 2_000, "patience": 2},
     "evaluate": {"max_positions": 2_000, "batch_size": 256},
     "value": {"train_ratio": 0.6, "val_ratio": 0.2, "hidden": 32, "epochs": 2, "batch_size": 128},
+    "value_filters": {"min_rating": None, "time_controls": None, "max_rating_gap": None},
     "verify": {"positions": 16},
 }
 
 
 class PipelineError(RuntimeError):
     pass
+
+
+EXPECTED_ERRORS = (PipelineError, FileNotFoundError, ValueError, RuntimeError)
 
 
 # ─── Config and bookkeeping ─────────────────────────────────────────────────────────
@@ -229,9 +256,10 @@ def stage_validate(run: Run) -> Dict:
             raise PipelineError(f"Not a gzip file: {path}")
         if not path.endswith((".pgn", ".pgn.gz", ".pgn.zst")):
             raise PipelineError(f"Unsupported input type (expected .pgn, .pgn.gz or .pgn.zst): {path}")
-        print(f"  hashing {os.path.basename(path)} ({os.path.getsize(path) / 1e6:.0f} MB)", flush=True)
+        print(f"  {os.path.basename(path)} ({os.path.getsize(path) / 1e6:.0f} MB)", flush=True)
         checked.append({"path": path, "name": os.path.basename(path), "bytes": os.path.getsize(path),
                         "sha256": sha256_file(path)})
+    print(f"  {len(checked)} archive(s), {sum(i['bytes'] for i in checked) / 1e9:.1f} GB in total")
     return {"inputs": checked}
 
 
@@ -243,13 +271,25 @@ def stage_extract(run: Run) -> Dict:
     filters = GameFilter(**run.config["filters"])
     partial = run.data_dir + ".partial"
     shutil.rmtree(partial, ignore_errors=True)
+    bar = Progress("Reading games")
+
+    def progress(p: Dict) -> None:
+        bar.update(p["fraction"], f"{p['file']} | {p['games_read']:,} games read, {p['accepted']:,} kept")
+        if p["file_done"]:
+            print(f"  Finished {p['file']}: {p['file_games_read']:,} games read, {p['file_accepted']:,} kept", flush=True)
+
     manifest = extract_dataset(
         inputs, partial, filters,
         train_ratio=data["train_ratio"], val_ratio=data["val_ratio"], test_ratio=data["test_ratio"],
         seed=data["seed"], workers=data["workers"], max_games=data["max_games"],
         shard_size_positions=data["shard_size"], source_name=data["source_name"], license_str=data["license"],
-        progress=lambda p: print(f"  {p}", flush=True),
+        progress=progress,
     )
+    totals = manifest["totals"]
+    print(f"  {totals['total_valid_games']:,} games kept, giving {totals['total_positions']:,} positions. "
+          "The others were left out because:")
+    with open(os.path.join(partial, "data_quality_report.json"), encoding="utf-8") as f:
+        print_rejections(json.load(f)["rejection_breakdown"])
     for split in ("train", "val", "test"):
         if manifest["splits"][split]["position_count"] == 0:
             raise PipelineError(f"Extraction produced no {split} positions; loosen the filters or add data")
@@ -293,7 +333,7 @@ def stage_train(run: Run) -> Dict:
         value_weight=t["value_weight"], num_blocks=run.config["model"]["blocks"],
         channels=run.config["model"]["channels"], num_workers=t["num_workers"], patience=t["patience"],
         seed=seed, resume_checkpoint=resume_from, is_smoke_test=run.smoke,
-        dataset_manifest_checksum=extract["manifest_sha256"], device=t["device"], log_every=t["log_every"],
+        dataset_manifest_checksum=extract["manifest_sha256"], device=t["device"],
     )
     best = os.path.join(run.train_dir, "best.pt")
     import torch
@@ -327,17 +367,20 @@ def stage_evaluate(run: Run) -> Dict:
                              max_positions=e["max_positions"], batch_size=e["batch_size"], device=device)
     with open(run.path("evaluation.json"), "w", encoding="utf-8") as f:
         json.dump(metrics, f, indent=2)
+    print(f"  On {metrics['positions']:,} unseen positions its first choice was the played move "
+          f"{metrics['legal_top1_acc']:.1%} of the time; the played move was in its top five {metrics['legal_top5_acc']:.1%}.")
     return metrics
 
 
 def stage_value_data(run: Run) -> Dict:
     from research.nn.value_data import extract_value_data
+    from tools.pgn_extract import GameFilter
 
     v = run.config["value"]
     data_dir = run.path("value", "data")
     shutil.rmtree(data_dir, ignore_errors=True)
     inputs = resolve_inputs(v["inputs"]) if v["inputs"] else [i["path"] for i in run.result("validate")["inputs"]]
-    counts = extract_value_data(inputs, data_dir, skip_opening_ply=v["skip_opening_ply"], seed=run.config["data"]["seed"],
+    counts = extract_value_data(inputs, data_dir, filters=GameFilter(**run.config["value_filters"]), seed=run.config["data"]["seed"],
                                 train_ratio=v["train_ratio"], val_ratio=v["val_ratio"], workers=run.config["data"]["workers"])
     for split in ("train", "val", "test"):
         if counts[split] == 0:
@@ -355,6 +398,10 @@ def stage_value_train(run: Run) -> Dict:
                              batch_size=v["batch_size"], lr=v["lr"], result_weight=v["result_weight"],
                              seed=run.config["data"]["seed"])
     result["test_metrics"] = evaluate_value_net(load_value_net(result["checkpoint"]), load_split(data_dir, "test"))
+    test = result["test_metrics"]
+    print(f"  On {test['positions']:,} unseen positions: error {test['mse_vs_engine']:.4f}, typically "
+          f"{test['median_cp_error_within_300cp'] / 100:.2f} pawns away from Stockfish. In decided games it favoured the "
+          f"winner {test['decisive_sign_accuracy']:.0%} of the time.")
     return result
 
 
@@ -381,15 +428,23 @@ def stage_export(run: Run) -> Dict:
         "source_inputs": [{k: i[k] for k in ("name", "sha256")} for i in run.result("validate")["inputs"]],
         "best_val_loss": train["best_val_loss"],
         "value_config": {k: x for k, x in run.config["value"].items() if k != "inputs"},
+        "value_filters": run.config["value_filters"],
         "value_inputs": run.result("value_data")["inputs"],
         "value_test_metrics": value["test_metrics"],
         "test_metrics": {k: evaluation[k] for k in ("positions", "policy_top1_acc", "legal_top1_acc",
                                                     "legal_top5_acc", "value_mse", "result_accuracy",
                                                     "decisive_sign_accuracy")},
     }
-    digest = export_rks(_load_best(run), run.model_path, metadata_extra=meta, checkpoint_path=train["best_checkpoint"],
-                        value_net=load_value_net(value["checkpoint"]))
-    return {"model": run.model_path, "sha256": digest, "bytes": os.path.getsize(run.model_path)}
+    export_rks(_load_best(run), run.model_path, metadata_extra=meta, checkpoint_path=train["best_checkpoint"],
+               value_net=load_value_net(value["checkpoint"]))
+    return {"model": run.model_path, "sha256": sha256_file(run.model_path), "bytes": os.path.getsize(run.model_path)}
+
+
+def probe_path(run: Run) -> str:
+    probe = os.environ.get("ROOKSAC_NN_PROBE") or run.config["verify"]["probe"]
+    if os.name == "nt" and not probe.endswith(".exe"):
+        probe += ".exe"
+    return probe if os.path.isabs(probe) else os.path.join(ROOT, probe)
 
 
 def stage_verify(run: Run) -> Dict:
@@ -397,10 +452,7 @@ def stage_verify(run: Run) -> Dict:
     from research.nn.native_parity import compare_with_native
     from research.nn.value_net import load_value_net
 
-    probe = os.environ.get("ROOKSAC_NN_PROBE") or run.config["verify"]["probe"]
-    if os.name == "nt" and not probe.endswith(".exe"):
-        probe += ".exe"
-    probe = probe if os.path.isabs(probe) else os.path.join(ROOT, probe)
+    probe = probe_path(run)
     fens: List[str] = []
     paths, _ = manifest_shard_paths(run.result("extract")["manifest"], "test")
     for path in paths:
@@ -416,6 +468,7 @@ def stage_verify(run: Run) -> Dict:
         json.dump(result, f, indent=2)
     if not result["passed"]:
         raise PipelineError(f"Native inference does not match PyTorch: {result}")
+    print(f"  {result['positions']} positions compared: the engine and Python agree.")
     return result
 
 
@@ -521,7 +574,7 @@ def stage_fingerprint(run: Run, stage: str) -> str:
         "extract": [c["data"], c["filters"]],
         "train": [c["model"], {k: v for k, v in c["train"].items() if k not in ("log_every", "num_workers", "device")}],
         "evaluate": [c["evaluate"]],
-        "value_data": [{k: c["value"][k] for k in ("inputs", "skip_opening_ply", "train_ratio", "val_ratio")}],
+        "value_data": [{k: c["value"][k] for k in ("inputs", "train_ratio", "val_ratio")}, c["value_filters"]],
         "value_train": [c["value"]],
         "export": [],
         "verify": [c["verify"]],
@@ -535,6 +588,10 @@ def stage_fingerprint(run: Run, stage: str) -> str:
 
 
 def run_stages(run: Run, stages: List[str], dry_run: bool) -> None:
+    if len(stages) > 1 and not dry_run:
+        from research.nn.native_parity import check_probe
+
+        check_probe(probe_path(run))  # needed by the verify stage, hours from now
     for stage in stages:
         fp = stage_fingerprint(run, stage)
         marker = run.marker(stage)
@@ -548,11 +605,11 @@ def run_stages(run: Run, stages: List[str], dry_run: bool) -> None:
         if dry_run:
             print(f"[{stage}] would run")
             continue
-        print(f"[{stage}] running", flush=True)
+        print(f"\n[{stage}] Step {STAGES.index(stage) + 1} of {len(STAGES)}. {STAGE_TEXT[stage]}", flush=True)
         started = time.time()
         result = STAGE_FUNCS[stage](run)
         run.complete(stage, stage_fingerprint(run, stage), result)
-        print(f"[{stage}] done in {time.time() - started:.1f}s", flush=True)
+        print(f"[{stage}] Done in {duration(time.time() - started)}.", flush=True)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -590,12 +647,19 @@ def main(argv: Optional[List[str]] = None) -> int:
             sys.stdout, sys.stderr = _Tee(stdout, log), _Tee(stderr, log)
             try:
                 print(f"=== {time.strftime('%Y-%m-%d %H:%M:%S')} {' '.join(sys.argv)}")
+                print(f"Results, checkpoints and this log go to {run.dir}")
                 run_stages(run, stages, dry_run=False)
+                if args.command == "run":
+                    print(f"\nAll steps finished.\n  Model:  {run.model_path}\n  Report: {run.path('report.md')}")
+            except Exception as err:
+                print(f"Pipeline failed: {err}", file=sys.stderr)
+                if isinstance(err, EXPECTED_ERRORS):
+                    return 1
+                raise
             finally:
                 sys.stdout, sys.stderr = stdout, stderr
-        print(f"Done. Run directory: {run.dir}")
         return 0
-    except (PipelineError, FileNotFoundError, ValueError, RuntimeError) as err:
+    except EXPECTED_ERRORS as err:
         print(f"Pipeline failed: {err}", file=sys.stderr)
         return 1
 

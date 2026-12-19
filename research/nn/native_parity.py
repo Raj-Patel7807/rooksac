@@ -25,12 +25,22 @@ VALUE_TOLERANCE = 1e-4
 LOGIT_TOLERANCE = 1e-3
 
 
-def run_native_probe(probe_path: str, model_path: str, fens: Sequence[str], timeout: float = 300.0) -> List[Dict]:
-    """Runs the probe executable (argument list, no shell) and parses its JSON lines."""
+def check_probe(probe_path: str) -> None:
+    """Raises if the probe is missing or cannot start, before hours of training depend on it."""
     if not os.path.isfile(probe_path):
         raise FileNotFoundError(
             f"Native probe not found at {probe_path}. Build it with: cmake --build build --target rooksac_nn_probe"
         )
+    code = subprocess.run([os.path.abspath(probe_path)], stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+                          check=False).returncode
+    if code in (0xC0000135, 0xC0000139):  # Windows: a DLL, or an entry point in one, was not found
+        raise RuntimeError(f"{probe_path} cannot start: the bin folder of the MinGW compiler that built the engine must "
+                           "come first on PATH; see docs/DEVELOPMENT.md")
+
+
+def run_native_probe(probe_path: str, model_path: str, fens: Sequence[str], timeout: float = 300.0) -> List[Dict]:
+    """Runs the probe executable (argument list, no shell) and parses its JSON lines."""
+    check_probe(probe_path)
     proc = subprocess.run(
         [os.path.abspath(probe_path), os.path.abspath(model_path)],
         input="\n".join(fens) + "\n",
@@ -40,10 +50,7 @@ def run_native_probe(probe_path: str, model_path: str, fens: Sequence[str], time
         check=False,
     )
     if proc.returncode != 0:
-        hint = ""
-        if proc.returncode == 0xC0000139:  # Windows: a DLL entry point was not found
-            hint = " (the MinGW runtime that built the engine must come first on PATH; see docs/DEVELOPMENT.md)"
-        raise RuntimeError(f"Native probe failed (exit {proc.returncode}){hint}: {proc.stderr.strip()}")
+        raise RuntimeError(f"Native probe failed (exit {proc.returncode}): {proc.stderr.strip()}")
     rows = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
     if len(rows) != len(fens):
         raise RuntimeError(f"Native probe returned {len(rows)} results for {len(fens)} positions")

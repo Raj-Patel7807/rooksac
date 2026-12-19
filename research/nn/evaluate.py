@@ -20,6 +20,7 @@ import torch.nn.functional as F
 
 from research.nn.dataset import encode_sample, iter_shard_records, manifest_shard_paths
 from research.nn.features import encode_move, parse_uci_move
+from research.progress import Progress
 
 RESULT_THRESHOLD = 1.0 / 3.0
 
@@ -109,6 +110,9 @@ def evaluate_split(
     bin_target = np.zeros(5)
     bin_count = np.zeros(5, dtype=np.int64)
 
+    available = manifest_shard_paths(manifest_path, split)[1]
+    total = max(min(available, max_positions or available), 1)
+    progress = Progress("Testing")
     with torch.no_grad():
         for records in _batches(manifest_path, split, max_positions, batch_size):
             samples = [encode_sample(r) for r in records]
@@ -153,6 +157,7 @@ def evaluate_split(
                 bin_pred[b] += v
                 bin_target[b] += t
                 bin_count[b] += 1
+            progress.update(overall.n / total, f"{overall.n:,} of {total:,} positions")
 
     if overall.n == 0:
         raise ValueError(f"Split '{split}' has no positions to evaluate")

@@ -74,7 +74,7 @@ uv sync --extra research                                   # torch, numpy, zstan
 cmake --build build --target rooksac_nn_probe              # native check used by the verify stage
 uv run python -m research.pipeline run --smoke-test        # bundled 300-game fixture, about 30 s
 uv run python -m research.pipeline run --config research/configs/lichess.toml \
-    --input "/path/to/lichess_db_standard_rated_2014-0*.pgn.zst"
+    --input "/path/to/lichess_db_standard_rated_2014-*.pgn.zst"
 ```
 
 Download monthly files from [database.lichess.org](https://database.lichess.org/) (CC0). They are never committed: put them in `research/data/lichess/` (git-ignored, the config's default input glob) or pass `--input`. Run commands from the repository root; relative paths in the config are resolved from there.
@@ -87,7 +87,7 @@ Download monthly files from [database.lichess.org](https://database.lichess.org/
 | `extract` | Streams games, filters by header, replays moves, samples positions, splits by game, writes shards | `data/` (shards, `dataset_manifest.json`, `data_quality_report.json`, per-split game id lists) |
 | `train` | Trains `PolicyValueNet` from streamed shards with early stopping on validation loss | `train/` (`last.pt`, `best.pt`, `training_metrics.csv`, `training_summary.json`) |
 | `evaluate` | Scores `best.pt` on the held-out test split | `evaluation.json` |
-| `value_data` | Streams the archives again and keeps quiet positions that have a Stockfish evaluation, split by game | `value/data/*.npy` (69 bytes per position) |
+| `value_data` | Streams the archives again, filters games by `[value_filters]` and keeps quiet positions that have a Stockfish evaluation, split by game | `value/data/*.npy` (69 bytes per position) |
 | `value_train` | Trains the value network and scores the best epoch on its own test split | `value/best.pt` |
 | `export` | Writes both networks to the `.rks` model with config, dataset/input hashes and test metrics in its metadata | `model/rooksac_policy_value.rks` |
 | `verify` | Runs the exported model through the C++ engine (`rooksac_nn_probe`) and compares with PyTorch | `parity.json` |
@@ -95,13 +95,17 @@ Download monthly files from [database.lichess.org](https://database.lichess.org/
 
 `run` executes all stages in order and stops at the first failure; any stage can be run alone (`python -m research.pipeline evaluate --config ...`). Default run directory: `research/runs/<config name>` (git-ignored). Console output is also appended to `logs/pipeline.log`.
 
+**Reading the log:** every stage starts with its number and one sentence on what it does. Long stages print a bar every 15 seconds with the share done, the speed, the time spent and an estimate of the time left. Extraction ends with how many games were kept and why the others were not. Each training epoch ends with the error on held-back positions and says whether it was the best so far. `run` checks that the native probe starts before any work, so a missing compiler path shows at once and not hours later.
+
 Options: `--config`, `--input`, `--output`, `--device auto|cpu|cuda`, `--smoke-test`, `--dry-run` (show what would run), `--resume` (continue training from `train/last.pt`), `--force` (redo stages and replace outputs).
 
 Each completed stage records a fingerprint of its configuration and of the stages before it. Re-running skips stages that are up to date. A stage whose existing output came from a different configuration is refused unless `--force` is given, and an existing model file is never replaced without `--force`. Extraction writes to `data.partial/` and only replaces `data/` when it finishes.
 
 ### Data rules
 
-- **Filters** (`[filters]`): rated games only, Lichess speed category (`ultrabullet`, `bullet`, `blitz`, `rapid`, `classical`, `correspondence`, from base + 40 × increment), minimum/maximum rating of both players, results, excluded terminations (default `Abandoned`, `Rules infraction`), UTC date range, game length in plies. Non-standard variants, custom start positions, unknown results, malformed or truncated games and illegal moves are always rejected. Every rejected game is counted under its reason in `data_quality_report.json`.
+- **Filters** (`[filters]`): rated games only, Lichess speed category (`ultrabullet`, `bullet`, `blitz`, `rapid`, `classical`, `correspondence`, from base + 40 × increment), minimum/maximum rating of both players, largest rating gap between them (`max_rating_gap`), results, excluded terminations (default `Abandoned`, `Rules infraction`), UTC date range, game length in plies. Non-standard variants, custom start positions, unknown results, malformed or truncated games and illegal moves are always rejected. Every rejected game is counted under its reason in `data_quality_report.json` and in the log.
+- **Value network filters** (`[value_filters]`): the same rules applied to the analysed games. By default: at least 10 full moves, no bullet, no abandoned games or rules infractions, both players rated 1200 or more and at most 400 points apart, no repeated game within an archive. The evaluation comes from Stockfish, but 20% of the target is the game result, which says little when the clock or a mismatch decided it.
+- **Every archive counts:** `data.max_games` is shared evenly between the archives, starting from the first games of each. What a small archive cannot fill passes to the later ones. The value network has no cap.
 - **Sampling**: the first `skip_opening_ply` plies are skipped, each remaining position is kept with probability `sample_rate` (a seeded hash, so it is reproducible), and at most `max_positions_per_game` evenly spaced positions are kept per game.
 - **Labels**: the played move (validated as legal) as the policy target, and the final game result from **White's perspective** as the value target (1 White win, 0 draw, −1 Black win). Each record also keeps the side to move, ply, game id and average rating.
 - **Split**: each game goes to train/val/test by a seeded SHA-256 hash of its move list, after duplicates (same moves and result) are removed. A game's split does not depend on input order, worker count or the other games, and output is byte-identical across runs and worker counts. The manifest records the seed, shard checksums and checksums of the per-split game id lists.
@@ -114,17 +118,17 @@ Computed on the test split (at most `evaluate.max_positions` positions): policy 
 ### Hardware, storage and runtime
 
 - CPU-only works and is the default target. The value network always trains on the CPU. For the policy network, CUDA is used when `device = "auto"` finds it (mixed precision on CUDA only). `--device cuda` fails clearly when CUDA is unavailable.
-- Measured on a 12-thread laptop CPU without CUDA: about 750 training positions/s for the default 4-block, 32-channel network and about 350/s for 4 × 64. Parsing runs in `data.workers` processes.
+- Measured on a 12-thread laptop CPU without CUDA: about 750 to 2,000 training positions/s for the default 4-block, 32-channel network and about 350/s for 4 × 64. The value network trains on 60,000 to 160,000 positions/s. The low figures are from long runs and from a laptop doing other work. Parsing runs in `data.workers` processes.
 - Storage: one 2014 monthly archive is 110–260 MB compressed. Extracted shards take roughly 25–30 bytes per position compressed. The default model file is about 18 MB, most of it the 4,240-way policy layer.
-- The default `research/configs/lichess.toml` (40,000 games, about 0.8M positions, 3 epochs) is sized to finish in about an hour on such a laptop. The game cap applies only to the policy network; the value network reads every archive listed.
+- The default `research/configs/lichess.toml` is sized for the twelve 2014 archives: 240,000 games for the policy network (about 4.3M positions, 3 epochs) and every analysed game that passes the filters for the value network (8 epochs). Expect an overnight run on such a laptop. Lower `data.max_games` and `value.epochs` for a shorter one.
 
 ### Troubleshooting
 
 - `Native probe not found`: build it (`cmake --build build --target rooksac_nn_probe`) or set `ROOKSAC_NN_PROBE` to its path.
-- Probe exits with `0xC0000139` on Windows: the MinGW runtime that built the engine must come first on `PATH` (see [DEVELOPMENT.md](DEVELOPMENT.md)).
+- `... cannot start` for the probe on Windows: the MinGW runtime that built the engine must come first on `PATH` (see [DEVELOPMENT.md](DEVELOPMENT.md)).
 - `different configuration`: the run directory holds results from other settings. Use a new `--output` or `--force`.
 - `Extraction produced no val positions`: the filters or game cap left too few games for the split ratios.
-- Interrupted training: run the same command with `--resume`.
+- Interrupted training: run the same command with `--resume`. Finished stages are skipped and the policy network continues from its last epoch; `value_train` starts again from its first epoch.
 
 ### First real run (2026-12-11)
 
@@ -191,7 +195,7 @@ A short run to check the design before spending hours on it: one epoch, 256 unit
 | Mean squared error against the Stockfish evaluation, on the −1 to 1 `tanh` scale | 0.068 | 0.359 |
 | Median error | 36 centipawns | |
 
-**Full run: prepared, not done.** All twelve 2014 archives have been read: 11,595,431 games, of which 1,519,877 were used, giving 63,895,971 training, 1,332,694 validation and 1,330,208 test positions (4.3 GB). Training itself runs at about 160,000 positions per second on the laptop CPU. `value_train` keeps the best epoch but cannot resume an interrupted run.
+The full run on all twelve archives, with the current filters, has not been evaluated yet.
 
 ## 5. Using a model in the engine
 

@@ -22,6 +22,7 @@ import gzip
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import sys
@@ -57,10 +58,20 @@ def open_pgn_text(path: str) -> TextIO:
             ) from err
         raw = open(path, "rb")
         reader = zstandard.ZstdDecompressor().stream_reader(raw, closefd=True)
-        return io.TextIOWrapper(reader, encoding="utf-8", errors="replace")
-    if path.endswith(".gz"):
-        return gzip.open(path, "rt", encoding="utf-8", errors="replace")
-    return open(path, "r", encoding="utf-8", errors="replace")
+    elif path.endswith(".gz"):
+        reader = gzip.open(path, "rb")
+        raw = reader.fileobj
+    else:
+        raw = reader = open(path, "rb")
+    text = io.TextIOWrapper(reader, encoding="utf-8", errors="replace")
+    text.source = raw  # type: ignore[attr-defined]  # the file on disk, read by fraction_read
+    return text
+
+
+def fraction_read(handle: TextIO) -> float:
+    """Share of the file on disk that has been read so far (0 to 1)."""
+    raw = handle.source  # type: ignore[attr-defined]
+    return raw.tell() / max(os.fstat(raw.fileno()).st_size, 1)
 
 
 def iter_game_texts(handle: TextIO) -> Iterator[str]:
@@ -115,6 +126,7 @@ class GameFilter:
     max_ply: Optional[int] = None
     skip_opening_ply: int = 4
     max_rating: Optional[int] = None
+    max_rating_gap: Optional[int] = None  # largest rating difference between the players
     rated_only: bool = False
     time_controls: Optional[List[str]] = None
     results: List[str] = field(default_factory=lambda: list(RESULT_SCORES))
@@ -171,7 +183,7 @@ def header_rejection(headers: Dict[str, str], filters: GameFilter) -> Optional[s
     if filters.time_controls is not None:
         if time_control_category(headers.get("TimeControl", "")) not in filters.time_controls:
             return "time_control_filtered"
-    if filters.min_rating is not None or filters.max_rating is not None:
+    if any(limit is not None for limit in (filters.min_rating, filters.max_rating, filters.max_rating_gap)):
         white, black = _rating(headers, "WhiteElo"), _rating(headers, "BlackElo")
         if white is None or black is None:
             return "missing_ratings"
@@ -179,6 +191,8 @@ def header_rejection(headers: Dict[str, str], filters: GameFilter) -> Optional[s
             return "below_min_rating"
         if filters.max_rating is not None and max(white, black) > filters.max_rating:
             return "above_max_rating"
+        if filters.max_rating_gap is not None and abs(white - black) > filters.max_rating_gap:
+            return "rating_gap"
     if filters.date_from is not None or filters.date_to is not None:
         date = headers.get("UTCDate") or headers.get("Date") or ""
         if not re.fullmatch(r"\d{4}\.\d{2}\.\d{2}", date):
@@ -437,6 +451,9 @@ def extract_dataset(
 ) -> Dict:
     """Streams the inputs into sharded train/val/test positions and writes manifests.
 
+    `max_games` is shared evenly between the inputs, so every monthly archive contributes. What
+    one input cannot fill is passed on to the ones after it.
+
     Memory is bounded by `batch_games` raw games in flight plus the duplicate-hash set.
     Output is identical for any worker count because results are consumed in input order.
     """
@@ -456,7 +473,8 @@ def extract_dataset(
     results: Dict[str, int] = {r: 0 for r in RESULT_SCORES}
     ratings: Dict[str, int] = {}
     time_controls: Dict[str, int] = {}
-    parsed = accepted = 0
+    parsed = accepted = quota = 0
+    per_input: List[Dict] = []
     started = time.time()
     last_report = started
     pool = Pool(workers) if workers > 1 else None
@@ -483,11 +501,15 @@ def extract_dataset(
         ratings[bucket] = ratings.get(bucket, 0) + 1
         category = time_control_category(record["time_control"])
         time_controls[category] = time_controls.get(category, 0) + 1
-        return max_games is not None and accepted >= max_games
+        return max_games is not None and accepted >= quota
 
     try:
-        done = False
-        for path in inputs:
+        for index, path in enumerate(inputs):
+            parsed_before, accepted_before, done = parsed, accepted, False
+            if max_games is not None:
+                quota = accepted + math.ceil((max_games - accepted) / (len(inputs) - index))
+                if quota == accepted:
+                    break
             with open_pgn_text(path) as handle_in:
                 batch: List[Tuple[str, GameFilter, int]] = []
                 texts = iter_game_texts(handle_in)
@@ -513,13 +535,19 @@ def extract_dataset(
                     now = time.time()
                     if progress is not None and (now - last_report >= 10 or exhausted or done):
                         last_report = now
-                        progress({"file": os.path.basename(path), "games_read": parsed, "accepted": accepted,
+                        share = 1.0 if exhausted or done else fraction_read(handle_in)
+                        if max_games is not None:
+                            share = max(share, (accepted - accepted_before) / (quota - accepted_before))
+                        progress({"file": os.path.basename(path), "fraction": (index + share) / len(inputs),
+                                  "file_done": exhausted or done, "games_read": parsed, "accepted": accepted,
+                                  "file_games_read": parsed - parsed_before,
+                                  "file_accepted": accepted - accepted_before,
                                   "positions": sum(w.positions for w in writers.values()),
                                   "games_per_sec": round(parsed / max(now - started, 1e-9))})
                     if exhausted:
                         break
-            if done:
-                break
+            per_input.append({"name": os.path.basename(path), "bytes": os.path.getsize(path),
+                              "games_read": parsed - parsed_before, "games_accepted": accepted - accepted_before})
     finally:
         if pool is not None:
             pool.close()
@@ -547,7 +575,7 @@ def extract_dataset(
         "schema_version": SCHEMA_VERSION,
         "source_name": source_name,
         "license": license_str,
-        "inputs": [{"name": os.path.basename(p), "bytes": os.path.getsize(p)} for p in inputs],
+        "inputs": per_input,
         "date_extracted": datetime.now(timezone.utc).isoformat(),
         "seed": seed,
         "ratios": {"train": train_ratio, "val": val_ratio, "test": test_ratio},
@@ -615,7 +643,7 @@ def main() -> None:
     parser.add_argument("--skip-opening-ply", type=int, default=4)
     parser.add_argument("--sample-rate", type=float, default=1.0)
     parser.add_argument("--max-positions-per-game", type=int, default=None)
-    parser.add_argument("--max-games", type=int, default=None)
+    parser.add_argument("--max-games", type=int, default=None, help="Accepted games, shared evenly between the inputs")
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
