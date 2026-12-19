@@ -56,4 +56,22 @@ export const LESSONS: Lesson[] = [
         solution: { from: "e4", to: "f6" },
         explanation: "Nf6+ uncovers the rook on the e-file and the knight also checks. Against a double check only a king move helps.",
     },
+    {
+        id: "smothered-mate",
+        title: "Smothered mate",
+        idea: "A king surrounded by its own pieces has nowhere to go when a knight gives check.",
+        fen: "6rk/6pp/8/6N1/8/8/8/6K1 w - - 0 1",
+        task: "White to move. Checkmate in one.",
+        solution: { from: "g5", to: "f7" },
+        explanation: "Nf7# gives check, and the rook and pawns around the king take away every escape.",
+    },
+    {
+        id: "rook-sacrifice",
+        title: "The rook sacrifice",
+        idea: "Material is worth giving up when it drags the king to a square where it can be mated.",
+        fen: "5rk1/5pp1/6P1/8/8/8/3Q4/1K5R w - - 0 1",
+        task: "White to move. Give up the rook to force mate.",
+        solution: { from: "h1", to: "h8" },
+        explanation: "Rh8+ forces Kxh8. Then Qh2+ Kg8 and Qh7 is mate, because the pawn on g6 protects the queen.",
+    },
 ];

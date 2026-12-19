@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act, within } from "@testing-library/react";
 import { PlayScreen } from "../components/play/PlayScreen";
 import { DEFAULT_SETTINGS } from "../settings";
 
@@ -14,8 +14,8 @@ function typeMove(text: string) {
     fireEvent.click(screen.getByRole("button", { name: "Play" }));
 }
 
-function choose(group: string, option: string) {
-    fireEvent.click(screen.getByRole("radiogroup", { name: group }).querySelector(`[role=radio]:nth-child(${option})`)!);
+function choose(group: string, option: RegExp) {
+    fireEvent.click(within(screen.getByRole("radiogroup", { name: group })).getByRole("radio", { name: option }));
 }
 
 function engineReply(bestMove: string) {
@@ -28,7 +28,7 @@ describe("play flow", () => {
 
     it("plays a complete two-player game to checkmate", () => {
         render(<PlayScreen settings={DEFAULT_SETTINGS} onSaveGame={vi.fn()} />);
-        choose("Opponent", "2");
+        choose("Opponent", /Two players/);
         fireEvent.click(screen.getByRole("button", { name: "Start game" }));
         for (const m of ["f3", "e5", "g4"]) typeMove(m);
         typeMove("Qh5"); // illegal for Black: rejected with a message
@@ -60,7 +60,7 @@ describe("play flow", () => {
     it("lets the engine open when the player takes Black", async () => {
         vi.spyOn(globalThis, "fetch").mockImplementation(() => engineReply("d2d4"));
         render(<PlayScreen settings={DEFAULT_SETTINGS} onSaveGame={vi.fn()} />);
-        choose("Play as", "3");
+        choose("Play as", /Black/);
         fireEvent.click(screen.getByRole("button", { name: "Start game" }));
         await waitFor(() => expect(screen.getByText("d4")).toBeInTheDocument());
         expect(screen.getByLabelText(/Type a move/)).not.toBeDisabled();
@@ -83,7 +83,7 @@ describe("play flow", () => {
         fireEvent.click(screen.getByRole("button", { name: "Start game" }));
         await act(async () => release(new Response(JSON.stringify({ fen: "x", best_move: "e7e5" }))));
         expect(screen.queryByText("e5")).not.toBeInTheDocument();
-        expect(screen.getByText("No moves yet")).toBeInTheDocument();
+        expect(within(screen.getByRole("region", { name: "Moves" })).queryByText("e4")).not.toBeInTheDocument();
     });
 
     it("shows an engine error with a working retry", async () => {
@@ -104,7 +104,7 @@ describe("play flow", () => {
         vi.useFakeTimers();
         try {
             render(<PlayScreen settings={DEFAULT_SETTINGS} onSaveGame={vi.fn()} />);
-            choose("Opponent", "2");
+            choose("Opponent", /Two players/);
             fireEvent.click(screen.getByRole("radio", { name: /1 \| 0/ }));
             fireEvent.click(screen.getByRole("button", { name: "Start game" }));
             typeMove("e4"); // White's first move starts Black's clock

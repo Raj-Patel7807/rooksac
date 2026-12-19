@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { DEFAULT_ENGINE_OPTIONS, ENGINE_LEVELS, optionsProblem, parseEngineOptions } from "../../game/engine";
+import { DEFAULT_ENGINE_OPTIONS, ENGINE_LEVELS, levelDepth, optionsProblem, parseEngineOptions } from "../../game/engine";
 import type { EngineOptions } from "../../game/engine";
 import { parseStartPosition } from "../../game/rules";
 import type { StartPosition } from "../../game/rules";
@@ -7,6 +7,8 @@ import { TIME_PRESETS, presetLabel } from "../../game/timeControls";
 import type { GameMode } from "../../game/usePlayGame";
 import { useEngineStatus } from "../../hooks/useEngineStatus";
 import { EngineOptionsPicker } from "../engine/EngineOptionsPicker";
+import { Button } from "../ui/Button";
+import { Choice } from "../ui/Choice";
 
 export interface SetupChoice {
     mode: GameMode;
@@ -37,47 +39,12 @@ export interface GameSetupProps {
     value: SetupChoice;
     onChange: (value: SetupChoice) => void;
     onStart: (start: StartPosition | null) => void;
-}
-
-function Choice<T extends string | number>({
-    legend,
-    options,
-    value,
-    onSelect,
-    columns,
-}: {
-    legend: string;
-    options: { value: T; label: string; hint?: string }[];
-    value: T;
-    onSelect: (v: T) => void;
-    columns: string;
-}) {
-    return (
-        <fieldset className="flex flex-col gap-1.5">
-            <legend className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-muted">{legend}</legend>
-            <div className={`grid gap-1.5 ${columns}`} role="radiogroup" aria-label={legend}>
-                {options.map((o) => (
-                    <button
-                        key={String(o.value)}
-                        type="button"
-                        role="radio"
-                        aria-checked={o.value === value}
-                        onClick={() => onSelect(o.value)}
-                        className={`rounded-control border px-2 py-1.5 text-sm transition-colors ${
-                            o.value === value ? "border-accent bg-accent/10 text-fg" : "border-line bg-bg text-muted hover:border-subtle"
-                        }`}
-                    >
-                        <span className="block">{o.label}</span>
-                        {o.hint && <span className="block text-[11px] text-subtle">{o.hint}</span>}
-                    </button>
-                ))}
-            </div>
-        </fieldset>
-    );
+    /** Returns to the game on the board; absent before the first game. */
+    onBack?: () => void;
 }
 
 /** New-game options. Only choices the engine and backend actually support are offered. */
-export const GameSetup: React.FC<GameSetupProps> = ({ value, onChange, onStart }) => {
+export const GameSetup: React.FC<GameSetupProps> = ({ value, onChange, onStart, onBack }) => {
     const { health } = useEngineStatus();
     const [startText, setStartText] = useState("");
     const [startError, setStartError] = useState<string | null>(null);
@@ -99,8 +66,8 @@ export const GameSetup: React.FC<GameSetupProps> = ({ value, onChange, onStart }
     };
 
     return (
-        <section aria-labelledby="setup-title" className="flex flex-col gap-4 rounded-card border border-line bg-surface p-4 shadow-card">
-            <h2 id="setup-title" className="font-display text-base font-semibold text-fg">
+        <section aria-labelledby="setup-title" className="flex flex-col gap-5 rounded-panel border border-line bg-surface p-5 shadow-panel">
+            <h2 id="setup-title" className="font-wide text-2xl text-fg">
                 New game
             </h2>
             <Choice
@@ -133,15 +100,15 @@ export const GameSetup: React.FC<GameSetupProps> = ({ value, onChange, onStart }
                         onSelect={(v) => set("level", v)}
                         options={ENGINE_LEVELS.map((l) => ({ value: l.level, label: String(l.level) }))}
                     />
-                    <p className="-mt-2 text-xs text-subtle">
-                        Level sets the search depth ({ENGINE_LEVELS.map((l) => l.depth).join(", ")} plies). Levels are not rating estimates.
+                    <p className="-mt-3 text-sm text-subtle">
+                        Level {value.level} looks {levelDepth(value.level)} {levelDepth(value.level) === 1 ? "half-move" : "half-moves"} ahead. Levels are not ratings.
                     </p>
                     <EngineOptionsPicker idPrefix="setup" value={value.engine} onChange={(engine) => set("engine", engine)} />
                 </>
             )}
             <Choice
                 legend="Time control"
-                columns="grid-cols-3 sm:grid-cols-5"
+                columns="grid-cols-3"
                 value={value.timeControlId}
                 onSelect={(v) => set("timeControlId", v)}
                 options={[
@@ -150,7 +117,7 @@ export const GameSetup: React.FC<GameSetupProps> = ({ value, onChange, onStart }
                 ]}
             />
             <details className="group text-sm">
-                <summary className="cursor-pointer text-muted hover:text-fg">Start from a position (FEN or PGN)</summary>
+                <summary className="font-medium text-muted hover:text-fg">Start from a position (FEN or PGN)</summary>
                 <label htmlFor="start-position" className="sr-only">
                     Starting FEN or PGN
                 </label>
@@ -160,10 +127,10 @@ export const GameSetup: React.FC<GameSetupProps> = ({ value, onChange, onStart }
                     value={startText}
                     onChange={(e) => setStartText(e.target.value)}
                     placeholder="Leave empty for the standard start"
-                    className="mt-2 w-full rounded-control border border-line bg-bg p-2 font-mono text-xs text-fg"
+                    className="mt-2 w-full rounded-control border border-line bg-bg p-2.5 text-sm text-fg"
                 />
                 {startError && (
-                    <p role="alert" className="text-xs text-danger">
+                    <p role="alert" className="mt-1 text-sm text-danger">
                         {startError}
                     </p>
                 )}
@@ -173,14 +140,14 @@ export const GameSetup: React.FC<GameSetupProps> = ({ value, onChange, onStart }
                     {problem}
                 </p>
             )}
-            <button
-                type="button"
-                onClick={start}
-                disabled={problem !== null}
-                className="h-11 rounded-control bg-accent text-sm font-semibold text-on-accent transition-colors hover:bg-accent-strong disabled:cursor-not-allowed disabled:opacity-50"
-            >
+            <Button variant="primary" size="lg" onClick={start} disabled={problem !== null}>
                 Start game
-            </button>
+            </Button>
+            {onBack && (
+                <Button variant="ghost" onClick={onBack} className="-mt-2">
+                    Back to the game
+                </Button>
+            )}
         </section>
     );
 };

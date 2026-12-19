@@ -1,5 +1,5 @@
 import React from "react";
-import { formatScore } from "../../game/engine";
+import { formatScore, whiteShare } from "../../game/engine";
 import type { WhiteScore } from "../../game/engine";
 
 export interface EvalBarProps {
@@ -10,11 +10,11 @@ export interface EvalBarProps {
 
 /** Vertical evaluation bar; the white share follows a logistic curve of the centipawn score. */
 export const EvalBar: React.FC<EvalBarProps> = ({ score, orientation = "white" }) => {
-    let whiteShare = 50;
-    if (score?.mate != null) whiteShare = score.mate > 0 ? 100 : 0;
-    else if (score?.cp != null) whiteShare = Math.round(100 / (1 + Math.pow(10, -score.cp / 400)));
-    const text = score ? formatScore(score) : "—";
-    const whiteOnBottom = orientation === "white";
+    const share = Math.round(whiteShare(score) * 100);
+    const text = score ? formatScore(score) : "\u2014";
+    const whiteAhead = share >= 50;
+    // The number sits at the end that belongs to the side that is ahead.
+    const atBottom = whiteAhead === (orientation === "white");
 
     return (
         <div
@@ -22,13 +22,20 @@ export const EvalBar: React.FC<EvalBarProps> = ({ score, orientation = "white" }
             aria-label={`Evaluation: ${text}`}
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-valuenow={whiteShare}
-            className={`relative flex w-6 shrink-0 self-stretch overflow-hidden rounded-sm border border-line bg-neutral-800 ${whiteOnBottom ? "flex-col-reverse" : "flex-col"}`}
+            aria-valuenow={share}
+            className="relative w-7 shrink-0 self-stretch overflow-hidden rounded-sm bg-[#0b0f1c]"
         >
-            <div className="w-full bg-neutral-100 transition-[height] duration-300" style={{ height: `${whiteShare}%` }} />
-            <span className="absolute inset-x-0 top-1/2 -translate-y-1/2 text-center font-mono text-[10px] font-semibold text-accent mix-blend-difference">
-                {text}
-            </span>
+            <div
+                className={`absolute inset-x-0 h-full bg-[#f4f5fa] transition-transform duration-300 ease-out ${orientation === "white" ? "origin-bottom" : "origin-top"}`}
+                style={{ transform: `scaleY(${share / 100})` }}
+            />
+            {score && (
+                <span
+                    className={`absolute inset-x-0 py-1 text-center text-[0.6875rem] font-semibold tracking-tight ${atBottom ? "bottom-0" : "top-0"} ${whiteAhead ? "text-[#0b0f1c]" : "text-[#f4f5fa]"}`}
+                >
+                    {text.replace(/^[+-]/, "").replace(/(\.\d)\d$/, "$1")}
+                </span>
+            )}
         </div>
     );
 };

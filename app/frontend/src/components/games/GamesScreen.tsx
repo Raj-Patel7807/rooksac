@@ -1,6 +1,6 @@
 import React, { useState } from "react";
-import { Button } from "../ui/Button";
-import { Card } from "../ui/Card";
+import { Button, buttonClass } from "../ui/Button";
+import { Link } from "../../router";
 import { apiClient } from "../../api/client";
 import type { SavedGame } from "../../api/types";
 import { parsePgn } from "../../game/rules";
@@ -19,6 +19,8 @@ export const GamesScreen: React.FC<GamesScreenProps> = ({ games, onAddGame, onDe
     const [pgnText, setPgnText] = useState("");
     const [status, setStatus] = useState<{ kind: "info" | "error"; text: string } | null>(null);
     const [busy, setBusy] = useState(false);
+    /** Game whose deletion is waiting for confirmation. */
+    const [confirming, setConfirming] = useState<string | null>(null);
 
     const handleImport = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -65,72 +67,79 @@ export const GamesScreen: React.FC<GamesScreenProps> = ({ games, onAddGame, onDe
     };
 
     return (
-        <div className="mx-auto flex max-w-4xl flex-col gap-4 p-3 sm:p-4">
-            <Card title="Import PGN">
-                <form onSubmit={handleImport} className="flex flex-col gap-3">
-                    <label htmlFor="pgn-input" className="sr-only">
-                        PGN text
-                    </label>
-                    <textarea
-                        id="pgn-input"
-                        rows={5}
-                        value={pgnText}
-                        onChange={(e) => setPgnText(e.target.value)}
-                        placeholder={'[Event "Casual game"]\n\n1. e4 e5 2. Nf3 Nc6 *'}
-                        className="w-full rounded-control border border-line bg-bg p-2.5 font-mono text-sm text-fg"
-                    />
-                    <div className="flex flex-wrap items-center gap-3">
-                        <Button type="submit" variant="primary" disabled={busy || !pgnText.trim()}>
-                            {busy ? "Importing…" : "Import game"}
-                        </Button>
-                        {status && (
-                            <p role={status.kind === "error" ? "alert" : "status"} className={`text-sm ${status.kind === "error" ? "text-danger" : "text-muted"}`}>
-                                {status.text}
-                            </p>
-                        )}
-                    </div>
-                </form>
-            </Card>
-
-            <Card title="Saved games">
-                {games.length === 0 ? (
-                    <p className="py-6 text-center text-sm text-subtle">
-                        No saved games yet. Finish a game on the Play tab and save it, or import a PGN.
-                    </p>
-                ) : (
-                    <ul className="flex flex-col gap-2">
-                        {games.map((g) => (
-                            <li
-                                key={g.id}
-                                className="flex flex-col gap-2 rounded-control border border-line bg-bg/60 p-3 sm:flex-row sm:items-center sm:justify-between"
-                            >
-                                <div>
-                                    <div className="text-sm font-medium text-fg">
-                                        {g.white} vs {g.black}
-                                    </div>
-                                    <div className="text-xs text-muted">
-                                        {g.date} · {g.result}
-                                    </div>
-                                </div>
-                                <div className="flex flex-wrap gap-1.5">
-                                    <Button size="sm" onClick={() => onOpenInAnalysis(g.pgn)}>
-                                        Analyse
-                                    </Button>
-                                    <Button size="sm" onClick={() => copy(g.pgn)}>
-                                        Copy PGN
-                                    </Button>
-                                    <Button size="sm" onClick={() => downloadText(`rooksac-${g.id}.pgn`, g.pgn)}>
-                                        Download
-                                    </Button>
-                                    <Button size="sm" variant="danger" onClick={() => onDeleteGame(g.id)} aria-label={`Delete ${g.white} vs ${g.black}`}>
+        <div className="mx-auto max-w-5xl px-4 py-6 sm:px-5">
+            <h1 className="font-wide text-3xl text-fg sm:text-4xl">Your games</h1>
+            {status && (
+                <p role={status.kind === "error" ? "alert" : "status"} className={`mt-2 ${status.kind === "error" ? "text-danger" : "text-success"}`}>
+                    {status.text}
+                </p>
+            )}
+            {games.length === 0 ? (
+                <div className="mt-6 rounded-panel border border-dashed border-line px-6 py-10 text-center">
+                    <p className="text-lg font-semibold text-fg">No games saved yet</p>
+                    <p className="mx-auto mt-1 max-w-[48ch] text-muted">Finish a game and choose Save game, or paste a PGN below. Games are kept in this browser.</p>
+                    <Link to="/play" className={`mt-5 ${buttonClass("primary")}`}>
+                        Play a game
+                    </Link>
+                </div>
+            ) : (
+                <ul className="mt-6 divide-y divide-line border-y border-line">
+                    {games.map((g) => (
+                        <li key={g.id} className="flex flex-wrap items-center gap-x-5 gap-y-2 py-3">
+                            <span className="font-wide w-14 text-center text-xl text-accent">{g.result.replaceAll("1/2", "\u00bd").replace("-", "\u2013")}</span>
+                            <div className="min-w-0 flex-1 basis-48">
+                                <p className="truncate font-semibold text-fg">
+                                    {g.white} vs {g.black}
+                                </p>
+                                <p className="text-sm text-muted">{g.date.replaceAll(".", "-")}</p>
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                                <Button size="sm" onClick={() => onOpenInAnalysis(g.pgn)}>
+                                    Analyse
+                                </Button>
+                                <Button size="sm" variant="ghost" onClick={() => copy(g.pgn)}>
+                                    Copy PGN
+                                </Button>
+                                <Button size="sm" variant="ghost" onClick={() => downloadText(`rooksac-${g.id}.pgn`, g.pgn)}>
+                                    Download
+                                </Button>
+                                {confirming === g.id ? (
+                                    <>
+                                        <Button size="sm" variant="danger" onClick={() => onDeleteGame(g.id)}>
+                                            Delete for good
+                                        </Button>
+                                        <Button size="sm" variant="ghost" onClick={() => setConfirming(null)}>
+                                            Keep
+                                        </Button>
+                                    </>
+                                ) : (
+                                    <Button size="sm" variant="ghost" onClick={() => setConfirming(g.id)} aria-label={`Delete ${g.white} vs ${g.black}`}>
                                         Delete
                                     </Button>
-                                </div>
-                            </li>
-                        ))}
-                    </ul>
-                )}
-            </Card>
+                                )}
+                            </div>
+                        </li>
+                    ))}
+                </ul>
+            )}
+
+            <form onSubmit={handleImport} className="mt-10">
+                <label htmlFor="pgn-input" className="text-lg font-semibold text-fg">
+                    Add a game from PGN
+                </label>
+                <textarea
+                    id="pgn-input"
+                    rows={5}
+                    value={pgnText}
+                    onChange={(e) => setPgnText(e.target.value)}
+                    placeholder={'[Event "Casual game"]\n\n1. e4 e5 2. Nf3 Nc6 *'}
+                    spellCheck={false}
+                    className="mt-2 w-full rounded-control border border-line bg-surface p-3 text-sm text-fg"
+                />
+                <Button type="submit" variant="primary" disabled={busy || !pgnText.trim()} className="mt-2">
+                    {busy ? "Importing\u2026" : "Import game"}
+                </Button>
+            </form>
         </div>
     );
 };

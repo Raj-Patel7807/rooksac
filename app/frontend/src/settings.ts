@@ -1,7 +1,7 @@
 /** User preferences, stored in this browser only (there are no accounts). */
 
 export type Appearance = "dark" | "light" | "system";
-export type BoardTheme = "green" | "wood" | "blue" | "brown" | "grey" | "dark" | "tournament";
+export type BoardTheme = "ink" | "green" | "wood" | "blue" | "brown" | "grey" | "dark" | "tournament";
 export type PieceSet = "classic" | "geometric" | "glyph";
 export type AnimationSpeed = "normal" | "fast" | "off";
 
@@ -20,7 +20,7 @@ export interface UserSettings {
 
 export const DEFAULT_SETTINGS: UserSettings = {
     appearance: "dark",
-    boardTheme: "green",
+    boardTheme: "ink",
     pieceSet: "classic",
     showCoordinates: true,
     showLegalMoves: true,
@@ -31,6 +31,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
 };
 
 export const BOARD_THEMES: { id: BoardTheme; label: string; light: string; dark: string }[] = [
+    { id: "ink", label: "Ink", light: "#e8ebf5", dark: "#6b7bad" },
     { id: "green", label: "Green", light: "#eceed4", dark: "#6b8a4e" },
     { id: "wood", label: "Classic wood", light: "#ecd3aa", dark: "#a5734a" },
     { id: "blue", label: "Blue", light: "#dfe6ee", dark: "#7491b2" },

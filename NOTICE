@@ -16,7 +16,8 @@ Built artifacts include open-source dependencies installed from their
 registries (not copied into this repository):
 
 - Frontend bundle: React and React DOM (MIT), chess.js (BSD-2-Clause),
-  react-chessboard (MIT), lucide-react (ISC). Exact versions are pinned in
+  react-chessboard (MIT), lucide-react (ISC), Archivo typeface
+  (SIL Open Font License 1.1). Exact versions are pinned in
   app/frontend/package-lock.json.
 - Backend image: FastAPI, Starlette, Pydantic, Uvicorn (MIT/BSD), python-chess
   (GPL-3.0-or-later). Exact versions are pinned in uv.lock.

@@ -1,4 +1,5 @@
 import React from "react";
+import { Button } from "./ui/Button";
 
 interface State {
     error: Error | null;
@@ -19,16 +20,12 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
     render() {
         if (!this.state.error) return this.props.children;
         return (
-            <div role="alert" className="mx-auto mt-16 max-w-md rounded-card border border-danger/50 bg-surface p-6 text-center">
+            <div role="alert" className="mx-auto mt-16 max-w-md rounded-panel border border-danger/50 bg-surface p-6 text-center">
                 <h2 className="text-lg font-semibold text-fg">Something went wrong</h2>
                 <p className="mt-2 text-sm text-muted">{this.state.error.message}</p>
-                <button
-                    type="button"
-                    onClick={() => this.setState({ error: null })}
-                    className="mt-4 h-9 rounded-control bg-accent px-4 text-sm font-semibold text-on-accent hover:bg-accent-strong"
-                >
+                <Button variant="primary" className="mt-4" onClick={() => this.setState({ error: null })}>
                     Try again
-                </button>
+                </Button>
             </div>
         );
     }

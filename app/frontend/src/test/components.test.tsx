@@ -54,7 +54,7 @@ describe("UI components", () => {
     it("GameOverModal focuses New game and closes on Escape", () => {
         const onNewGame = vi.fn();
         const onClose = vi.fn();
-        render(<GameOverModal isOpen title="You won" reason="Checkmate" onNewGame={onNewGame} onClose={onClose} />);
+        render(<GameOverModal isOpen title="You won" reason="Checkmate" score="1-0" onNewGame={onNewGame} onClose={onClose} />);
         expect(screen.getByRole("dialog", { name: "You won" })).toBeInTheDocument();
         expect(screen.getByText("New game")).toHaveFocus();
         fireEvent.keyDown(screen.getByText("New game"), { key: "Escape" });

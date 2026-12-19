@@ -3,6 +3,7 @@ import type { EvalMode } from "../../api/types";
 import { EVAL_MODE_INFO } from "../../game/engine";
 import type { EngineOptions } from "../../game/engine";
 import { useEngineStatus } from "../../hooks/useEngineStatus";
+import { Choice } from "../ui/Choice";
 
 export interface EngineOptionsPickerProps {
     value: EngineOptions;
@@ -23,31 +24,20 @@ export const EngineOptionsPicker: React.FC<EngineOptionsPickerProps> = ({ value,
     const set = <K extends keyof EngineOptions>(key: K, v: EngineOptions[K]) => onChange({ ...value, [key]: v });
 
     return (
-        <fieldset className="flex flex-col gap-2">
-            <legend className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-muted">Evaluation</legend>
-            <div className="grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="Evaluation">
-                {MODES.map((mode) => {
-                    const disabled = mode !== "Classical" && !modelReady;
-                    const selected = value.evalMode === mode;
-                    return (
-                        <button
-                            key={mode}
-                            type="button"
-                            role="radio"
-                            aria-checked={selected}
-                            disabled={disabled}
-                            onClick={() => set("evalMode", mode)}
-                            title={disabled ? "Needs a neural model on the server" : EVAL_MODE_INFO[mode].summary}
-                            className={`rounded-control border px-2 py-1.5 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-                                selected ? "border-accent bg-accent/10 text-fg" : "border-line bg-bg text-muted hover:border-subtle"
-                            }`}
-                        >
-                            {EVAL_MODE_INFO[mode].label}
-                        </button>
-                    );
-                })}
-            </div>
-            <p className="text-xs text-subtle">{EVAL_MODE_INFO[value.evalMode].summary}</p>
+        <div className="flex flex-col gap-3">
+            <Choice
+                legend="Evaluation"
+                columns="grid-cols-3"
+                value={value.evalMode}
+                onSelect={(mode) => set("evalMode", mode)}
+                options={MODES.map((mode) => ({
+                    value: mode,
+                    label: EVAL_MODE_INFO[mode].label,
+                    disabled: mode !== "Classical" && !modelReady,
+                    title: mode !== "Classical" && !modelReady ? "Needs a neural model on the server" : undefined,
+                }))}
+            />
+            <p className="-mt-1 text-sm text-muted">{EVAL_MODE_INFO[value.evalMode].summary}</p>
 
             {value.evalMode === "Hybrid" && (
                 <label htmlFor={`${idPrefix}-weight`} className="flex items-center gap-3 text-sm text-muted">
@@ -62,14 +52,14 @@ export const EngineOptionsPicker: React.FC<EngineOptionsPickerProps> = ({ value,
                         onChange={(e) => set("neuralWeight", Number(e.target.value))}
                         className="w-full accent-[var(--rs-accent)]"
                     />
-                    <span className="w-10 text-right font-mono text-fg">{value.neuralWeight}%</span>
+                    <span className="w-10 text-right text-fg">{value.neuralWeight}%</span>
                 </label>
             )}
 
             <label htmlFor={`${idPrefix}-policy`} className={`flex items-center justify-between gap-3 text-sm ${modelReady ? "text-muted" : "text-subtle"}`}>
                 <span>
                     Policy move ordering
-                    <span className="block text-xs text-subtle">The network suggests which moves to search first.</span>
+                    <span className="block text-sm text-subtle">The network suggests which moves to search first.</span>
                 </span>
                 <input
                     id={`${idPrefix}-policy`}
@@ -77,17 +67,17 @@ export const EngineOptionsPicker: React.FC<EngineOptionsPickerProps> = ({ value,
                     checked={value.usePolicy}
                     disabled={!modelReady}
                     onChange={(e) => set("usePolicy", e.target.checked)}
-                    className="h-4 w-4 accent-[var(--rs-accent)]"
+                    className="h-5 w-5 shrink-0 accent-[var(--rs-accent)]"
                 />
             </label>
 
             {!modelReady && (
-                <p className="rounded-control border border-line bg-raised px-2.5 py-2 text-xs text-muted">
+                <p className="rounded-control bg-raised px-3 py-2 text-sm text-muted">
                     {health
                         ? `No neural model is loaded on the server${health.model_error ? ` (${health.model_error})` : ""}, so only Classical evaluation is available.`
                         : "The server has not reported its model status yet; Classical evaluation is available."}
                 </p>
             )}
-        </fieldset>
+        </div>
     );
 };

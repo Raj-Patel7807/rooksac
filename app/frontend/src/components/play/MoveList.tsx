@@ -7,13 +7,22 @@ export interface MoveListProps {
     /** Ply currently shown on the board: 0 is the start position, moves.length the latest. */
     viewPly?: number;
     onViewPly?: (ply: number) => void;
+    className?: string;
 }
 
-/** SAN move list with move navigation. Arrow keys work while the list has focus. */
-export const MoveList: React.FC<MoveListProps> = ({ moves, viewPly = moves.length, onViewPly }) => {
+/** The game as a ruled scoresheet, with move navigation. Arrow keys work while the list has focus. */
+export const MoveList: React.FC<MoveListProps> = ({ moves, viewPly = moves.length, onViewPly, className = "h-56 lg:h-72" }) => {
+    const listRef = useRef<HTMLDivElement | null>(null);
     const activeRef = useRef<HTMLButtonElement | null>(null);
     useEffect(() => {
-        activeRef.current?.scrollIntoView?.({ block: "nearest" });
+        // Scrolls the list only. scrollIntoView would also move the page, hiding the board on phones.
+        const list = listRef.current;
+        const move = activeRef.current;
+        if (!list || !move) return;
+        const listBox = list.getBoundingClientRect();
+        const moveBox = move.getBoundingClientRect();
+        if (moveBox.bottom > listBox.bottom) list.scrollTop += moveBox.bottom - listBox.bottom;
+        else if (moveBox.top < listBox.top) list.scrollTop -= listBox.top - moveBox.top;
     }, [viewPly]);
 
     const go = (ply: number) => onViewPly?.(Math.max(0, Math.min(moves.length, ply)));
@@ -44,9 +53,7 @@ export const MoveList: React.FC<MoveListProps> = ({ moves, viewPly = moves.lengt
                 type="button"
                 onClick={() => go(ply)}
                 aria-current={active ? "step" : undefined}
-                className={`rounded px-1.5 py-0.5 text-left ${
-                    active ? "bg-line font-semibold text-fg" : "text-muted hover:bg-raised"
-                }`}
+                className={`h-8 px-2.5 text-left transition-colors ${active ? "bg-marker font-semibold text-on-marker" : "text-fg hover:bg-raised"}`}
             >
                 {moves[index]}
             </button>
@@ -54,40 +61,42 @@ export const MoveList: React.FC<MoveListProps> = ({ moves, viewPly = moves.lengt
     };
 
     return (
-        <section aria-label="Moves" className="flex flex-col rounded-card border border-line bg-surface">
+        <section aria-label="Moves" className="flex flex-col">
             <div
-                className="h-48 overflow-y-auto p-2 font-mono text-sm lg:h-64"
+                ref={listRef}
+                className={`overflow-y-auto overscroll-contain text-[0.9375rem] ${className}`}
                 tabIndex={0}
                 onKeyDown={onKeyDown}
+                role="group"
                 aria-label="Move list, use arrow keys to step through the game"
             >
                 {rows.length === 0 ? (
-                    <p className="py-6 text-center text-sm text-subtle">No moves yet</p>
+                    <p className="px-4 py-8 text-center text-sm text-subtle">Moves are written here as they are played.</p>
                 ) : (
-                    <ol className="grid grid-cols-[2.5rem_1fr_1fr] gap-y-0.5">
+                    <ol>
                         {rows.map((row) => (
-                            <li key={row.num} className="contents">
-                                <span className="py-0.5 text-subtle">{row.num}.</span>
+                            <li key={row.num} className="grid grid-cols-[3rem_1fr_1fr] border-b border-line/60">
+                                <span className="flex h-8 items-center justify-center border-r border-line/60 text-sm text-subtle">{row.num}</span>
                                 {cell(row.white)}
-                                {row.black !== null ? cell(row.black) : <span />}
+                                {row.black !== null && cell(row.black)}
                             </li>
                         ))}
                     </ol>
                 )}
             </div>
             {onViewPly && (
-                <div className="flex justify-center gap-1 border-t border-line p-1.5">
+                <div className="flex justify-center gap-1 border-t border-line p-1">
                     <Button variant="ghost" size="sm" aria-label="First position" onClick={() => go(0)} disabled={viewPly === 0}>
-                        <ChevronFirst size={16} />
+                        <ChevronFirst size={18} aria-hidden="true" />
                     </Button>
                     <Button variant="ghost" size="sm" aria-label="Previous move" onClick={() => go(viewPly - 1)} disabled={viewPly === 0}>
-                        <ChevronLeft size={16} />
+                        <ChevronLeft size={18} aria-hidden="true" />
                     </Button>
                     <Button variant="ghost" size="sm" aria-label="Next move" onClick={() => go(viewPly + 1)} disabled={viewPly >= moves.length}>
-                        <ChevronRight size={16} />
+                        <ChevronRight size={18} aria-hidden="true" />
                     </Button>
                     <Button variant="ghost" size="sm" aria-label="Latest position" onClick={() => go(moves.length)} disabled={viewPly >= moves.length}>
-                        <ChevronLast size={16} />
+                        <ChevronLast size={18} aria-hidden="true" />
                     </Button>
                 </div>
             )}

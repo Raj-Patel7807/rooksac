@@ -13,6 +13,7 @@ import type { BoardHighlights } from "./squareStyles";
 export interface BoardLook {
     boardTheme: BoardTheme;
     highlightLastMove: boolean;
+    showLegalMoves: boolean;
     pieceSet: PieceSet;
     showCoordinates: boolean;
     animation: AnimationSpeed;
@@ -108,7 +109,7 @@ export const Board: React.FC<BoardProps> = ({
 
     return (
         <div
-            className="aspect-square w-full overflow-hidden rounded-md shadow-board"
+            className="aspect-square w-full overflow-hidden rounded-sm shadow-board"
             role="group"
             aria-label={label}
             data-annotating={annotateColor ? "true" : undefined}
@@ -145,6 +146,8 @@ export const Board: React.FC<BoardProps> = ({
                     squareStyles: styles,
                     darkSquareStyle: { backgroundColor: theme.dark },
                     lightSquareStyle: { backgroundColor: theme.light },
+                    darkSquareNotationStyle: { color: theme.light },
+                    lightSquareNotationStyle: { color: theme.dark },
                     arrows,
                     allowDrawingArrows: false,
                 }}

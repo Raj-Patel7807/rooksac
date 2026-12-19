@@ -53,7 +53,7 @@ test("promotion asks for the piece", async ({ page }) => {
         await input.press("Enter");
     }
     await clickMove(page, "a7", "a8");
-    await expect(page.getByRole("dialog", { name: "Pawn Promotion" })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Pawn promotion" })).toBeVisible();
     await page.getByRole("button", { name: "Promote to Knight" }).click();
     await expect(page.getByRole("region", { name: "Moves" })).toContainText("a8=N");
 });
@@ -63,21 +63,22 @@ test("live analysis shows evaluation, depth and best line", async ({ page }) => 
     await expect(page).toHaveURL(/\/analysis$/);
     await expect(page.getByText("Engine connected")).toBeVisible({ timeout: 20_000 });
     await page.getByRole("textbox", { name: "FEN or PGN" }).fill("6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1");
-    await page.getByRole("button", { name: "Load" }).click();
+    await page.getByRole("button", { name: "Load", exact: true }).click();
     await expect(page.getByRole("meter", { name: "Evaluation: M1" })).toBeVisible({ timeout: 30_000 });
     await expect(page.getByLabel("Principal variation")).toContainText("Ra8#");
 });
 
 test("pages are reachable by address and unknown ones show a 404", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("heading", { level: 1 })).toContainText("chess engine built from scratch");
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("give up a rook");
     await page.getByRole("link", { name: "Learn", exact: true }).click();
+    await page.getByRole("navigation", { name: "Patterns" }).getByRole("button", { name: /fork/i }).click();
     const fork = page.getByRole("group", { name: "The fork lesson board" });
     await fork.locator('[data-square="d5"]').click();
     await fork.locator('[data-square="c7"]').click();
     await expect(page.getByText(/Correct\. Nc7\+/)).toBeVisible();
     await page.goto("/about");
-    await expect(page.getByText("Live server status")).toBeVisible();
+    await expect(page.getByText("This server")).toBeVisible();
     await page.goto("/no-such-page");
     await expect(page.getByRole("heading", { name: "No such page" })).toBeVisible();
 });
@@ -115,4 +116,14 @@ test("board fits a phone screen without horizontal scrolling @mobile", async ({ 
     expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     expect(overflow).toBeLessThanOrEqual(0);
+});
+
+test("the board stays in place while moves are played @mobile", async ({ page }) => {
+    await startGame(page, "Two players");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await clickMove(page, "e2", "e4");
+    await clickMove(page, "e7", "e5");
+    await clickMove(page, "g1", "f3");
+    await expect(page.getByRole("region", { name: "Moves" })).toContainText("Nf3");
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
 });

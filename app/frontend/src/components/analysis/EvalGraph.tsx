@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 
 export interface GraphPoint {
     /** White's share in [0, 1]: 0.5 is equal, 1 is winning for White. */
@@ -10,6 +10,8 @@ export interface GraphPoint {
 export interface EvalGraphProps {
     /** One entry per ply from the start position; null where no evaluation exists yet. */
     points: (GraphPoint | null)[];
+    /** Move names by ply, used in the readout: moves[0] leads to points[1]. */
+    moves?: string[];
     currentPly: number;
     onSelectPly: (ply: number) => void;
 }
@@ -19,9 +21,10 @@ const H = 120;
 
 /**
  * Evaluation over the game, from engine searches of each position. White's advantage is
- * the light area above the middle line. Clicking jumps to that position.
+ * the light area above the middle line. Pointing reads a position, clicking jumps to it.
  */
-export const EvalGraph: React.FC<EvalGraphProps> = ({ points, currentPly, onSelectPly }) => {
+export const EvalGraph: React.FC<EvalGraphProps> = ({ points, moves = [], currentPly, onSelectPly }) => {
+    const [hoverPly, setHoverPly] = useState<number | null>(null);
     const n = points.length;
     if (n < 2) return null;
     const x = (ply: number) => (ply / (n - 1)) * W;
@@ -37,37 +40,47 @@ export const EvalGraph: React.FC<EvalGraphProps> = ({ points, currentPly, onSele
     });
 
     const known = points.filter(Boolean).length;
-    const current = points[currentPly];
+    const shown = hoverPly ?? currentPly;
+    const point = points[shown];
+    const moveName = shown === 0 ? "Start" : `${Math.ceil(shown / 2)}${shown % 2 === 1 ? "." : "\u2026"} ${moves[shown - 1] ?? ""}`;
+    const plyAt = (e: React.MouseEvent<SVGSVGElement>) => {
+        const box = e.currentTarget.getBoundingClientRect();
+        return Math.max(0, Math.min(n - 1, Math.round(((e.clientX - box.left) / box.width) * (n - 1))));
+    };
 
     return (
-        <figure className="flex flex-col gap-1">
+        <figure>
+            <figcaption className="mb-2 flex justify-between gap-4 text-sm">
+                <span className="text-fg">
+                    {moveName}: <span className="font-semibold">{point ? point.label : "not evaluated"}</span>
+                </span>
+                <span className="text-subtle">
+                    {known} of {n} positions evaluated
+                </span>
+            </figcaption>
             <svg
                 viewBox={`0 0 ${W} ${H}`}
                 preserveAspectRatio="none"
-                className="h-28 w-full cursor-pointer rounded-control border border-line bg-[#2a2c31]"
+                className="block h-28 w-full cursor-pointer rounded-sm bg-[#0b0f1c]"
                 role="img"
                 aria-label={`Evaluation graph: ${known} of ${n} positions evaluated`}
-                onClick={(e) => {
-                    const box = e.currentTarget.getBoundingClientRect();
-                    onSelectPly(Math.round(((e.clientX - box.left) / box.width) * (n - 1)));
-                }}
+                onMouseMove={(e) => setHoverPly(plyAt(e))}
+                onMouseLeave={() => setHoverPly(null)}
+                onClick={(e) => onSelectPly(plyAt(e))}
             >
                 {segments.map((seg, i) => (
                     <path
                         key={i}
                         d={`M${x(seg[0].ply)},${H} ${seg.map((p) => `L${x(p.ply)},${y(p.share)}`).join(" ")} L${x(seg[seg.length - 1].ply)},${H} Z`}
-                        fill="#ece9e1"
+                        fill="#f4f5fa"
                     />
                 ))}
-                <line x1={0} x2={W} y1={H / 2} y2={H / 2} stroke="#8a8780" strokeWidth={1} strokeDasharray="4 4" vectorEffect="non-scaling-stroke" />
-                <line x1={x(currentPly)} x2={x(currentPly)} y1={0} y2={H} stroke="var(--rs-accent)" strokeWidth={2} vectorEffect="non-scaling-stroke" />
+                <line x1={0} x2={W} y1={H / 2} y2={H / 2} stroke="#8791b5" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+                {hoverPly !== null && (
+                    <line x1={x(hoverPly)} x2={x(hoverPly)} y1={0} y2={H} stroke="#8791b5" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+                )}
+                <line x1={x(currentPly)} x2={x(currentPly)} y1={0} y2={H} stroke="#e0a800" strokeWidth={2} vectorEffect="non-scaling-stroke" />
             </svg>
-            <figcaption className="flex justify-between text-xs text-subtle">
-                <span>
-                    {known} / {n} positions
-                </span>
-                <span>{current ? `Move ${currentPly}: ${current.label}` : "No evaluation for this position"}</span>
-            </figcaption>
         </figure>
     );
 };

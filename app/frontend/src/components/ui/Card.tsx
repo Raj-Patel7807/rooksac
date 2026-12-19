@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useId } from "react";
 
 export interface CardProps extends React.HTMLAttributes<HTMLElement> {
     title?: string;
@@ -6,15 +6,11 @@ export interface CardProps extends React.HTMLAttributes<HTMLElement> {
 
 /** Panel surface used across screens; renders a labelled section when titled. */
 export const Card: React.FC<CardProps> = ({ title, children, className = "", ...props }) => {
-    const headingId = title ? `card-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}` : undefined;
+    const headingId = useId();
     return (
-        <section
-            aria-labelledby={headingId}
-            className={`rounded-card border border-line bg-surface p-4 shadow-card ${className}`}
-            {...props}
-        >
+        <section aria-labelledby={title ? headingId : undefined} className={`rounded-panel border border-line bg-surface p-4 shadow-panel ${className}`} {...props}>
             {title && (
-                <h2 id={headingId} className="mb-3 text-xs font-semibold uppercase tracking-wider text-muted">
+                <h2 id={headingId} className="mb-3 text-base font-semibold text-fg">
                     {title}
                 </h2>
             )}

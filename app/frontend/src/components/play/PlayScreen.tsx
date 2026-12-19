@@ -8,7 +8,6 @@ import {
     Flag,
     Handshake,
     LineChart,
-    Loader2,
     Maximize2,
     Minimize2,
     Pencil,
@@ -20,13 +19,14 @@ import { Board } from "../board/Board";
 import type { BoardLook } from "../board/Board";
 import { MoveInput } from "../board/MoveInput";
 import { PromotionDialog } from "../board/PromotionDialog";
+import { AnnotationColors } from "../board/AnnotationColors";
 import { Button } from "../ui/Button";
 import { GameOverModal } from "./GameOverModal";
 import { DEFAULT_SETUP, GameSetup, parseSetupChoice } from "./GameSetup";
 import type { SetupChoice } from "./GameSetup";
 import { MoveList } from "./MoveList";
 import { PlayerHeader } from "./PlayerHeader";
-import { MARK_COLORS, NO_ANNOTATIONS } from "../../game/annotations";
+import { NO_ANNOTATIONS } from "../../game/annotations";
 import type { Annotations, MarkColor } from "../../game/annotations";
 import { DEFAULT_LEVEL, EVAL_MODE_INFO } from "../../game/engine";
 import { remainingMs } from "../../game/clock";
@@ -84,6 +84,7 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({ settings, onSaveGame, on
     const game = usePlayGame({ ...toConfig({ ...setup, mode: "local" }, STANDARD_START), humanColor: "w", timeControl: null });
     const { config } = game;
     const [showSetup, setShowSetup] = useState(true);
+    const [started, setStarted] = useState(false);
     const [flipped, setFlipped] = useState(false);
     const [viewPly, setViewPly] = useState<number | null>(null);
     const [selected, setSelected] = useState<string | null>(null);
@@ -208,6 +209,7 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({ settings, onSaveGame, on
     const start = (position: StartPosition | null) => {
         game.newGame(toConfig(setup, position ?? STANDARD_START));
         setShowSetup(false);
+        setStarted(true);
         setViewPly(null);
         setSelected(null);
         setPendingPromotion(null);
@@ -281,9 +283,11 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({ settings, onSaveGame, on
               : []
         : [];
 
+    const engineThinking = game.engine.state === "thinking";
     const header = (side: "w" | "b") => (
         <PlayerHeader
             name={playerName(side)}
+            note={engineThinking && side !== config.humanColor ? "thinking" : undefined}
             isEngine={config.mode === "engine" && side !== config.humanColor}
             timeMs={clockFor(side)}
             isActive={!game.result && game.clock?.running === side}
@@ -293,7 +297,6 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({ settings, onSaveGame, on
         />
     );
 
-    const engineThinking = game.engine.state === "thinking";
     const statusText = game.result
         ? `${resultTitle(game.result, config)}: ${game.result.reason}`
         : engineThinking
@@ -304,12 +307,13 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({ settings, onSaveGame, on
     const fullscreenSupported = typeof document !== "undefined" && document.fullscreenEnabled;
 
     return (
-        <div className="mx-auto flex max-w-6xl flex-col gap-4 p-3 sm:p-4 lg:flex-row lg:items-start lg:justify-center">
+        <div className="mx-auto flex max-w-7xl flex-col gap-6 px-3 py-2 sm:px-5 lg:flex-row lg:items-start lg:justify-center lg:py-3">
+            <h1 className="sr-only">Play</h1>
             <div
                 ref={boardArea}
-                className={`mx-auto flex w-full flex-col ${fullscreen ? "h-full items-center justify-center bg-bg p-4" : "max-w-[min(100%,calc(100vh-10rem),640px)]"}`}
+                className={`mx-auto flex w-full flex-col lg:mx-0 ${fullscreen ? "h-full items-center justify-center bg-bg p-4" : "max-w-[min(100%,max(20rem,calc(100dvh-13.5rem)))]"}`}
             >
-                <div className={fullscreen ? "w-full max-w-[min(100%,calc(100vh-9rem))]" : "w-full"}>
+                <div className={fullscreen ? "w-full max-w-[min(100%,calc(100dvh-11rem))]" : "w-full"}>
                     {header(top)}
                     <Board
                         id="play-board"
@@ -340,7 +344,6 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({ settings, onSaveGame, on
                     {header(bottom)}
                     <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
                         <p role="status" aria-live="polite" className="flex items-center gap-2 text-sm text-muted">
-                            {engineThinking && <Loader2 size={14} className="animate-spin" aria-hidden="true" />}
                             {isLive ? statusText : `Viewing move ${shownPly} of ${game.moves.length}`}
                         </p>
                         <div className="flex items-center gap-1">
@@ -351,10 +354,10 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({ settings, onSaveGame, on
                                 onClick={() => setAnnotateColor(annotateColor ? null : "amber")}
                                 title="Annotate: tap a square to highlight it, or two squares to draw an arrow. With a mouse, right-click and drag."
                             >
-                                <Pencil size={14} /> Annotate
+                                <Pencil size={14} aria-hidden="true" /> Annotate
                             </Button>
                             <Button variant="ghost" size="sm" onClick={() => setFlipped((f) => !f)} aria-label="Flip board">
-                                <ArrowUpDown size={14} /> Flip
+                                <ArrowUpDown size={14} aria-hidden="true" /> Flip
                             </Button>
                             {fullscreenSupported && (
                                 <Button variant="ghost" size="sm" onClick={toggleFullscreen} aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen board"}>
@@ -363,29 +366,11 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({ settings, onSaveGame, on
                             )}
                         </div>
                     </div>
-                    {annotateColor && (
-                        <div className="mt-1 flex items-center gap-2 text-xs text-muted" role="radiogroup" aria-label="Annotation colour">
-                            {MARK_COLORS.map((c) => (
-                                <button
-                                    key={c.id}
-                                    type="button"
-                                    role="radio"
-                                    aria-checked={annotateColor === c.id}
-                                    aria-label={c.label}
-                                    onClick={() => setAnnotateColor(c.id)}
-                                    className={`h-6 w-6 rounded-full border-2 ${annotateColor === c.id ? "border-fg" : "border-transparent"}`}
-                                    style={{ backgroundColor: c.arrow }}
-                                />
-                            ))}
-                            <Button variant="ghost" size="sm" onClick={() => setAnnotations(NO_ANNOTATIONS)}>
-                                Clear marks
-                            </Button>
-                        </div>
-                    )}
+                    {annotateColor && <AnnotationColors value={annotateColor} onChange={setAnnotateColor} onClear={() => setAnnotations(NO_ANNOTATIONS)} />}
                     {game.premove && isLive && (
-                        <div className="mt-2 flex items-center justify-between gap-3 rounded-control border border-line bg-raised px-3 py-1.5 text-sm">
+                        <div className="mt-2 flex items-center justify-between gap-3 rounded-control bg-raised px-3 py-1.5 text-sm">
                             <span>
-                                Premove queued: <span className="font-mono">{game.premove.from}-{game.premove.to}</span>
+                                Premove queued: <span className="font-semibold">{game.premove.from}-{game.premove.to}</span>
                                 {game.premove.promotion ? `=${game.premove.promotion.toUpperCase()}` : ""}
                             </span>
                             <Button size="sm" variant="ghost" onClick={game.cancelPremove} aria-label="Cancel premove">
@@ -409,79 +394,86 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({ settings, onSaveGame, on
                 </div>
             </div>
 
-            <aside className="flex w-full flex-col gap-3 lg:w-96">
+            <aside className="w-full shrink-0 lg:w-[25rem] lg:pt-12">
                 {showSetup ? (
-                    <GameSetup value={setup} onChange={setSetup} onStart={start} />
+                    <GameSetup value={setup} onChange={setSetup} onStart={start} onBack={started ? () => setShowSetup(false) : undefined} />
                 ) : (
-                    <>
-                        <div className="rounded-card border border-line bg-surface p-3 text-sm shadow-card">
-                            <div className="flex flex-wrap items-center justify-between gap-2 text-muted">
-                                <span>
-                                    {config.mode === "engine" ? `vs RookSac · level ${config.level} · ${engineLabel(config)}` : "Two players"}
-                                    {" · "}
-                                    {config.timeControl ? presetLabel(config.timeControl) : "untimed"}
-                                </span>
-                            </div>
-                            {config.mode === "engine" && info && (
-                                <p className="mt-1.5 font-mono text-xs text-subtle" aria-label="Last engine search">
-                                    {info.eval_mode ?? "?"} eval · depth {info.depth ?? "?"} · {info.nodes?.toLocaleString() ?? "?"} nodes
-                                    {info.value_evals != null && ` · ${info.value_evals.toLocaleString()} network evals`}
-                                    {info.use_policy && ` · ${info.policy_evals?.toLocaleString() ?? 0} policy evals`}
+                    <div className="overflow-hidden rounded-panel border border-line bg-surface shadow-panel">
+                        <div className="border-b border-line px-4 py-3">
+                            <h2 className="font-semibold text-fg">
+                                {config.mode === "engine" ? `RookSac, level ${config.level}` : "Two players"}
+                                <span className="font-normal text-muted">, {config.timeControl ? presetLabel(config.timeControl) : "no clock"}</span>
+                            </h2>
+                            {config.mode === "engine" && (
+                                <p className="mt-0.5 text-sm text-muted" aria-label="Last engine search">
+                                    {info
+                                        ? `Last move: ${info.eval_mode ?? "unknown"} evaluation, depth ${info.depth ?? "?"}, ${info.nodes?.toLocaleString() ?? "?"} positions`
+                                        : `${engineLabel(config)} evaluation`}
+                                    {info?.value_evals ? `, ${info.value_evals.toLocaleString()} by the network` : ""}
+                                    {info?.use_policy ? `, move order from ${info.policy_evals?.toLocaleString() ?? 0} policy calls` : ""}
                                 </p>
                             )}
                         </div>
                         <MoveList moves={game.moves.map((m) => m.san)} viewPly={shownPly} onViewPly={(p) => setViewPly(p === game.moves.length ? null : p)} />
-                        <MoveInput onSubmit={onTypedMove} disabled={!canInteract} />
-                        <div className="grid grid-cols-2 gap-2">
-                            {!game.result ? (
-                                <>
-                                    <Button variant="danger" onClick={game.resign}>
-                                        <Flag size={15} /> Resign
+                        <div className="border-t border-line p-4">
+                            <MoveInput onSubmit={onTypedMove} disabled={!canInteract} />
+                            <div className="mt-4 grid grid-cols-3 gap-2">
+                                {!game.result ? (
+                                    <>
+                                        <Button onClick={game.takeBack} disabled={!game.canTakeBack} title="Available in untimed games" className="!px-2">
+                                            <Undo2 size={16} aria-hidden="true" /> Take back
+                                        </Button>
+                                        <Button onClick={offerDraw} disabled={engineThinking} className="!px-2">
+                                            <Handshake size={16} aria-hidden="true" /> {config.mode === "local" ? "Agree draw" : "Offer draw"}
+                                        </Button>
+                                        <Button variant="danger" onClick={game.resign} className="!px-2">
+                                            <Flag size={16} aria-hidden="true" /> Resign
+                                        </Button>
+                                    </>
+                                ) : (
+                                    <>
+                                        <Button variant="primary" onClick={() => setShowSetup(true)} className="!px-2">
+                                            New game
+                                        </Button>
+                                        <Button onClick={() => onAnalyse?.(currentPgn())} disabled={!onAnalyse} className="!px-2">
+                                            <LineChart size={16} aria-hidden="true" /> Analyse
+                                        </Button>
+                                        <Button onClick={saveGame} disabled={savedResult === game.result} className="!px-2">
+                                            {savedResult === game.result ? "Saved" : "Save game"}
+                                        </Button>
+                                    </>
+                                )}
+                            </div>
+                            <div className="-mx-2.5 mt-3 flex flex-wrap">
+                                {!game.result && (
+                                    <Button size="sm" variant="ghost" onClick={() => setShowSetup(true)}>
+                                        <RotateCcw size={14} aria-hidden="true" /> New game
                                     </Button>
-                                    <Button onClick={offerDraw} disabled={engineThinking}>
-                                        <Handshake size={15} /> {config.mode === "local" ? "Agree draw" : "Offer draw"}
-                                    </Button>
-                                    <Button onClick={game.takeBack} disabled={!game.canTakeBack} title="Available in untimed games" className="col-span-2">
-                                        <Undo2 size={15} /> Take back
-                                    </Button>
-                                </>
-                            ) : (
-                                <>
-                                    <Button onClick={saveGame} disabled={savedResult === game.result}>
-                                        Save game
-                                    </Button>
-                                    <Button onClick={() => onAnalyse?.(currentPgn())} disabled={!onAnalyse}>
-                                        <LineChart size={15} /> Analyse
-                                    </Button>
-                                </>
+                                )}
+                                <Button size="sm" variant="ghost" onClick={() => copy(shownFen, "FEN")}>
+                                    <Copy size={14} aria-hidden="true" /> Copy FEN
+                                </Button>
+                                <Button size="sm" variant="ghost" onClick={() => copy(currentPgn(), "PGN")}>
+                                    <Copy size={14} aria-hidden="true" /> Copy PGN
+                                </Button>
+                                <Button size="sm" variant="ghost" aria-label="Download PGN" onClick={() => downloadText(`rooksac-${pgnDate().replace(/\./g, "-")}.pgn`, currentPgn())}>
+                                    <Download size={14} aria-hidden="true" />
+                                </Button>
+                            </div>
+                            {notice && (
+                                <p role="status" className="mt-2 text-sm text-fg">
+                                    {notice}
+                                </p>
                             )}
-                            <Button variant="primary" className="col-span-2" onClick={() => setShowSetup(true)}>
-                                <RotateCcw size={15} /> New game
-                            </Button>
                         </div>
-                        <div className="flex flex-wrap gap-1.5">
-                            <Button size="sm" variant="ghost" onClick={() => copy(shownFen, "FEN")}>
-                                <Copy size={13} /> Copy FEN
-                            </Button>
-                            <Button size="sm" variant="ghost" onClick={() => copy(currentPgn(), "PGN")}>
-                                <Copy size={13} /> Copy PGN
-                            </Button>
-                            <Button size="sm" variant="ghost" onClick={() => downloadText(`rooksac-${pgnDate().replace(/\./g, "-")}.pgn`, currentPgn())}>
-                                <Download size={13} /> Download PGN
-                            </Button>
-                        </div>
-                        {notice && (
-                            <p role="status" className="text-sm text-muted">
-                                {notice}
-                            </p>
-                        )}
-                    </>
+                    </div>
                 )}
             </aside>
 
             <PromotionDialog
                 isOpen={pendingPromotion !== null}
                 color={pendingPromotion?.premove ? config.humanColor : game.turn}
+                pieceSet={settings.pieceSet}
                 onSelect={(piece) => {
                     if (pendingPromotion?.premove) queuePremove(pendingPromotion.from, pendingPromotion.to, piece);
                     else if (pendingPromotion) attempt(pendingPromotion.from, pendingPromotion.to, piece);
@@ -493,6 +485,8 @@ export const PlayScreen: React.FC<PlayScreenProps> = ({ settings, onSaveGame, on
                 isOpen={game.result !== null && dismissedResult !== game.result}
                 title={game.result ? resultTitle(game.result, config) : ""}
                 reason={game.result?.reason ?? ""}
+                score={resultTag(game.result)}
+                onAnalyse={onAnalyse && (() => onAnalyse(currentPgn()))}
                 onNewGame={() => {
                     setDismissedResult(game.result);
                     setShowSetup(true);

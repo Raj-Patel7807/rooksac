@@ -43,6 +43,13 @@ export const EVAL_MODE_INFO: Record<EvalMode, { label: string; summary: string }
     Hybrid: { label: "Hybrid", summary: "Blend of classical and neural scores. Experimental." },
 };
 
+/** Match and speed results shown on the About page. Details and conditions: docs/ENGINE.md. */
+export const MEASUREMENTS: string[] = [
+    "Correcting upside-down piece tables gained about 296 Elo against the previous build (120 games, 5 s + 0.05 s each).",
+    "Static pruning and deeper reductions gained about 165 Elo more under the same conditions.",
+    "These are differences between builds of this engine. It has no rating against other engines or people.",
+];
+
 export function needsModel(options: EngineOptions): boolean {
     return options.evalMode !== "Classical" || options.usePolicy;
 }

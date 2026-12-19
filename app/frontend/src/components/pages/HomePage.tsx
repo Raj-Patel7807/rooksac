@@ -1,119 +1,138 @@
 import React from "react";
-import { BookOpen, Cpu, LineChart, Swords, Users } from "lucide-react";
-import { Chessboard } from "react-chessboard";
 import { Link, navigate } from "../../router";
-import { piecesFor } from "../board/pieces";
 import type { BoardLook } from "../board/Board";
-import { BOARD_THEMES } from "../../settings";
+import { buttonClass } from "../ui/Button";
+import { EVAL_MODE_INFO } from "../../game/engine";
+import type { EvalMode } from "../../api/types";
 import { useEngineStatus } from "../../hooks/useEngineStatus";
+import { SacrificeReplay } from "./SacrificeReplay";
 
-// A position from the Italian Game, shown as decoration only.
-const HERO_FEN = "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/2P2N2/PP1P1PPP/RNBQK2R w KQkq - 1 5";
+const STEPS = [
+    { title: "List the legal moves", text: "Bitboards generate every move, checked against known node counts down to the last en passant." },
+    { title: "Try the promising ones first", text: "Earlier results, captures that win material and moves that worked nearby go to the front." },
+    { title: "Look ahead, skip what cannot matter", text: "Alpha-beta search goes one ply deeper each round and drops lines already refuted." },
+    { title: "Score the quiet positions", text: "Once the captures settle, the evaluation you picked puts a number on the position." },
+];
 
-const ACTIONS = [
-    { to: "/play", hash: undefined, icon: Swords, title: "Play the engine", text: "Choose a level, a time control and how RookSac evaluates positions." },
-    { to: "/play", hash: "local", icon: Users, title: "Play a friend", text: "Two players on one device, with clocks and PGN export." },
-    { to: "/analysis", hash: undefined, icon: LineChart, title: "Analyse", text: "Paste a FEN or PGN, watch live engine lines and graph a whole game." },
-    { to: "/learn", hash: undefined, icon: BookOpen, title: "Learn tactics", text: "Short exercises on forks, pins, skewers and mates." },
-] as const;
-
-export const HomePage: React.FC<{ look: BoardLook }> = ({ look }) => {
-    const { state, health } = useEngineStatus();
-    const theme = BOARD_THEMES.find((t) => t.id === look.boardTheme) ?? BOARD_THEMES[0];
-    const engineLine =
-        state === "ready"
-            ? `Engine online · ${health?.eval_mode ?? "Classical"} evaluation${health?.model_ready ? " · neural model loaded" : ""}`
-            : state === "checking"
-              ? "Checking the engine…"
-              : "Engine unavailable: two-player games still work.";
+export const HomePage: React.FC<{ look: BoardLook; onAnalyse: (pgn: string) => void }> = ({ look, onAnalyse }) => {
+    const { health } = useEngineStatus();
 
     return (
-        <div className="mx-auto flex max-w-6xl flex-col gap-12 p-4 sm:p-6">
-            <section className="grid items-center gap-8 md:grid-cols-[1.1fr_1fr]">
-                <div className="flex flex-col gap-5">
-                    <p className="font-mono text-xs uppercase tracking-[0.2em] text-accent">Every sacrifice has a purpose</p>
-                    <h1 className="font-display text-4xl font-semibold leading-tight text-fg sm:text-5xl">A chess engine built from scratch, ready to play.</h1>
-                    <p className="max-w-xl text-base text-muted">
-                        RookSac is a C++20 alpha-beta engine with a hand-written evaluation and an optional neural network trained on Lichess
-                        games. Play it, analyse with it, or read how it works.
+        <div className="mx-auto max-w-7xl px-4 sm:px-5">
+            <section className="grid items-center gap-x-16 gap-y-10 grid-cols-[minmax(0,1fr)] py-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,34rem)] lg:py-12">
+                <div>
+                    <h1 className="font-wide max-w-[13ch] text-[2.75rem] leading-[1.02] text-fg sm:text-6xl xl:text-7xl">Play an engine that knows when to give up a rook.</h1>
+                    <p className="mt-6 max-w-[52ch] text-lg leading-relaxed text-muted">
+                        RookSac is a chess engine written from scratch in C++. Play against it, put your own games through it, or watch how it
+                        thinks, with hand-written rules or a trained neural network judging each position.
                     </p>
-                    <div className="flex flex-wrap gap-3">
-                        <Link
-                            to="/play"
-                            className="inline-flex h-11 items-center gap-2 rounded-control bg-accent px-5 text-sm font-semibold text-on-accent hover:bg-accent-strong"
-                        >
-                            <Swords size={16} aria-hidden="true" /> Play now
+                    <div className="mt-8 flex flex-wrap gap-3">
+                        <Link to="/play" className={buttonClass("primary", "lg")}>
+                            Play RookSac
                         </Link>
-                        <Link
-                            to="/analysis"
-                            className="inline-flex h-11 items-center gap-2 rounded-control border border-line bg-raised px-5 text-sm font-medium text-fg hover:bg-line"
-                        >
-                            <LineChart size={16} aria-hidden="true" /> Open analysis
+                        <Link to="/analysis" className={buttonClass("secondary", "lg")}>
+                            Analyse a game
                         </Link>
                     </div>
-                    <p className="flex items-center gap-2 text-sm text-muted">
-                        <span
-                            aria-hidden="true"
-                            className={`h-2 w-2 rounded-full ${state === "ready" ? "bg-success" : state === "checking" ? "bg-subtle" : "bg-danger"}`}
-                        />
-                        {engineLine}
-                    </p>
                 </div>
-                <div aria-hidden="true" className="pointer-events-none mx-auto w-full max-w-md overflow-hidden rounded-card shadow-board">
-                    <Chessboard
-                        options={{
-                            id: "home-hero",
-                            position: HERO_FEN,
-                            pieces: piecesFor(look.pieceSet),
-                            showNotation: false,
-                            allowDragging: false,
-                            darkSquareStyle: { backgroundColor: theme.dark },
-                            lightSquareStyle: { backgroundColor: theme.light },
-                        }}
-                    />
-                </div>
+                <SacrificeReplay look={look} onAnalyse={onAnalyse} />
             </section>
 
-            <section aria-labelledby="home-start" className="flex flex-col gap-4">
-                <h2 id="home-start" className="font-display text-xl font-semibold text-fg">
-                    Start here
+            <section aria-labelledby="home-do" className="border-t border-line py-12">
+                <h2 id="home-do" className="font-wide text-3xl text-fg">
+                    What you can do here
                 </h2>
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                    {ACTIONS.map((a) => (
-                        <a
-                            key={a.title}
-                            href={a.to + (a.hash ? `#${a.hash}` : "")}
-                            onClick={(e) => {
-                                if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-                                e.preventDefault();
-                                navigate(a.to, { hash: a.hash });
-                            }}
-                            className="group flex flex-col gap-2 rounded-card border border-line bg-surface p-4 transition-colors hover:border-accent"
-                        >
-                            <a.icon size={20} className="text-accent" aria-hidden="true" />
-                            <span className="font-medium text-fg">{a.title}</span>
-                            <span className="text-sm text-muted">{a.text}</span>
-                        </a>
-                    ))}
-                </div>
+                <dl className="mt-6 grid gap-x-12 gap-y-8 sm:grid-cols-2">
+                    <div>
+                        <dt className="text-lg font-semibold text-fg">Play the engine</dt>
+                        <dd className="mt-1 max-w-[56ch] text-muted">
+                            Six levels, with or without a clock. Take moves back, queue a premove, offer a draw, or start from your own position.{" "}
+                            <Link to="/play" className="font-medium text-accent underline-offset-4 hover:underline">
+                                Start a game
+                            </Link>
+                        </dd>
+                    </div>
+                    <div>
+                        <dt className="text-lg font-semibold text-fg">Play someone next to you</dt>
+                        <dd className="mt-1 max-w-[56ch] text-muted">
+                            Two players, one device, real clocks. It works even when the server is down.{" "}
+                            <a
+                                href="/play#local"
+                                onClick={(e) => {
+                                    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                                    e.preventDefault();
+                                    navigate("/play", { hash: "local" });
+                                }}
+                                className="font-medium text-accent underline-offset-4 hover:underline"
+                            >
+                                Set up the board
+                            </a>
+                        </dd>
+                    </div>
+                    <div>
+                        <dt className="text-lg font-semibold text-fg">Analyse a position or a whole game</dt>
+                        <dd className="mt-1 max-w-[56ch] text-muted">
+                            Paste a FEN or PGN. The engine reports its score, depth and best line as it searches, and can graph every move of the
+                            game.{" "}
+                            <Link to="/analysis" className="font-medium text-accent underline-offset-4 hover:underline">
+                                Open the analysis board
+                            </Link>
+                        </dd>
+                    </div>
+                    <div>
+                        <dt className="text-lg font-semibold text-fg">Practise the basic tactics</dt>
+                        <dd className="mt-1 max-w-[56ch] text-muted">
+                            Forks, pins, skewers, smothered mates and the rook sacrifice, one position each.{" "}
+                            <Link to="/learn" className="font-medium text-accent underline-offset-4 hover:underline">
+                                Try a puzzle
+                            </Link>
+                        </dd>
+                    </div>
+                </dl>
             </section>
 
-            <section aria-labelledby="home-engine" className="grid gap-4 rounded-card border border-line bg-surface p-5 md:grid-cols-[auto_1fr]">
-                <Cpu size={28} className="text-accent" aria-hidden="true" />
-                <div className="flex flex-col gap-2">
-                    <h2 id="home-engine" className="font-display text-xl font-semibold text-fg">
-                        Three ways to evaluate
-                    </h2>
-                    <p className="text-sm text-muted">
-                        <strong className="text-fg">Classical</strong> uses hand-tuned material, mobility, king safety and pawn terms and is the
-                        default. <strong className="text-fg">Neural</strong> replaces it with the trained network, and{" "}
-                        <strong className="text-fg">Hybrid</strong> blends the two. The network is far slower per position, so it searches much
-                        less deeply; the About page has the measured numbers.
-                    </p>
-                    <Link to="/about" className="text-sm font-medium text-accent hover:underline">
-                        How RookSac works →
-                    </Link>
-                </div>
+            <section aria-labelledby="home-how" className="border-t border-line py-12">
+                <h2 id="home-how" className="font-wide text-3xl text-fg">
+                    How it picks a move
+                </h2>
+                <ol className="mt-6 grid gap-x-8 gap-y-6 sm:grid-cols-2 lg:grid-cols-4">
+                    {STEPS.map((step, i) => (
+                        <li key={step.title} className="flex gap-3">
+                            <span aria-hidden="true" className="font-wide text-2xl leading-none text-accent">
+                                {i + 1}.
+                            </span>
+                            <div>
+                                <h3 className="font-semibold leading-snug text-fg">{step.title}</h3>
+                                <p className="mt-1.5 text-sm leading-relaxed text-muted">{step.text}</p>
+                            </div>
+                        </li>
+                    ))}
+                </ol>
+            </section>
+
+            <section aria-labelledby="home-modes" className="border-t border-line py-12">
+                <h2 id="home-modes" className="font-wide text-3xl text-fg">
+                    Three ways to judge a position
+                </h2>
+                <p className="mt-3 max-w-[65ch] text-muted">
+                    You choose the evaluation for every game and every analysis, and the result always states which one the engine really used.
+                </p>
+                <dl className="mt-6 divide-y divide-line border-y border-line">
+                    {(Object.keys(EVAL_MODE_INFO) as EvalMode[]).map((mode) => (
+                        <div key={mode} className="grid gap-1 py-4 sm:grid-cols-[10rem_1fr_auto] sm:items-baseline sm:gap-6">
+                            <dt className="text-lg font-semibold text-fg">{EVAL_MODE_INFO[mode].label}</dt>
+                            <dd className="text-muted">{EVAL_MODE_INFO[mode].summary}</dd>
+                            {health && (
+                                <dd className={`text-sm ${health.available_modes.includes(mode) ? "text-success" : "text-subtle"}`}>
+                                    {health.available_modes.includes(mode) ? "Available now" : "No model on this server"}
+                                </dd>
+                            )}
+                        </div>
+                    ))}
+                </dl>
+                <Link to="/about" className="mt-5 inline-block font-medium text-accent underline-offset-4 hover:underline">
+                    Read the measurements
+                </Link>
             </section>
         </div>
     );

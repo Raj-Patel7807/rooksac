@@ -136,8 +136,8 @@ describe("lessons", () => {
         const chess = new Chess(lesson.fen);
         const move = chess.move({ from: lesson.solution.from, to: lesson.solution.to });
         expect(move).toBeTruthy();
-        if (lesson.id === "back-rank") expect(chess.isCheckmate()).toBe(true);
-        if (["fork", "skewer", "discovery"].includes(lesson.id)) expect(chess.inCheck()).toBe(true);
+        if (["back-rank", "smothered-mate"].includes(lesson.id)) expect(chess.isCheckmate()).toBe(true);
+        if (["fork", "skewer", "discovery", "rook-sacrifice"].includes(lesson.id)) expect(chess.inCheck()).toBe(true);
         if (lesson.id === "pin") {
             // The knight on c6 cannot move: every knight move would expose the king.
             expect(chess.moves({ square: "c6" })).toEqual([]);
