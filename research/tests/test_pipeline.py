@@ -31,7 +31,8 @@ class TestPipeline(unittest.TestCase):
         cls.has_probe = probe is not None
         if probe:
             os.environ["ROOKSAC_NN_PROBE"] = probe
-        stages = ["run"] if cls.has_probe else ["validate", "extract", "train", "evaluate", "export"]
+        before_verify = pipeline.STAGES[: pipeline.STAGES.index("verify")]
+        stages = ["run"] if cls.has_probe else before_verify
         cls.outputs = [run_cli(stage, "--smoke-test", "--output", cls.run_dir) for stage in stages]
 
     @classmethod
