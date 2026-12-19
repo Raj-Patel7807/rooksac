@@ -1,7 +1,8 @@
 """Compares an exported `.rks` model run by the native C++ engine with the PyTorch model.
 
 The native side is the `rooksac_nn_probe` executable (built with the engine). It reads FEN
-lines on stdin and prints the raw value (White's perspective) and all policy logits.
+lines on stdin and prints the CNN value (White's perspective), all policy logits and, if the model
+has one, the output of the value network.
 """
 
 from __future__ import annotations
@@ -9,12 +10,15 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from typing import Dict, List, Sequence
+from typing import Dict, List, Optional, Sequence
 
+import chess
 import numpy as np
 import torch
 
 from research.nn.features import fen_to_tensor
+from research.nn.value_data import piece_features
+from research.nn.value_net import ValueNet
 
 # float32 forward passes differ only by summation order; observed differences are below 1e-6.
 VALUE_TOLERANCE = 1e-4
@@ -46,7 +50,8 @@ def run_native_probe(probe_path: str, model_path: str, fens: Sequence[str], time
     return rows
 
 
-def compare_with_native(model: torch.nn.Module, probe_path: str, model_path: str, fens: Sequence[str]) -> Dict:
+def compare_with_native(model: torch.nn.Module, probe_path: str, model_path: str, fens: Sequence[str],
+                        value_net: Optional[ValueNet] = None) -> Dict:
     """Returns the largest value/logit differences and whether they are within tolerance."""
     model.eval()
     with torch.no_grad():
@@ -59,6 +64,13 @@ def compare_with_native(model: torch.nn.Module, probe_path: str, model_path: str
         raise RuntimeError(f"Logit shape mismatch: native {native_logits.shape} vs reference {tuple(logits.shape)}")
     value_diff = float(np.max(np.abs(native_values - values.squeeze(1).double().numpy())))
     logit_diff = float(np.max(np.abs(native_logits - logits.double().numpy())))
+    if value_net is not None:
+        boards = [chess.Board(f) for f in fens]
+        pieces = torch.tensor([piece_features(b) for b in boards])
+        with torch.no_grad():
+            expected = value_net(pieces, torch.tensor([int(b.turn) for b in boards])).double().numpy()
+        native_net = np.array([r["value_logit"] for r in native], dtype=np.float64)
+        value_diff = max(value_diff, float(np.max(np.abs(native_net - expected))))
     same_top = int(np.sum(np.argmax(native_logits, 1) == np.argmax(logits.numpy(), 1)))
     return {
         "positions": len(fens),

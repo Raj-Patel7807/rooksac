@@ -54,6 +54,20 @@ log_every = 500            # batches between progress lines
 max_positions = 20000      # test positions scored (legal-move metrics replay every board)
 batch_size = 512
 
+# The value network used for leaf scores. It learns from positions that Lichess already analysed
+# with Stockfish ([%eval] comments), so it wants more archives than the policy network: about 10%
+# of games carry them. Empty inputs means the [data] archives.
+[value]
+inputs = []
+skip_opening_ply = 6
+train_ratio = 0.96
+val_ratio = 0.02
+hidden = 256               # units per side; must be a multiple of 8
+epochs = 8
+batch_size = 16384
+lr = 0.002                 # falls to 1% of this along a cosine curve
+result_weight = 0.2        # share of the game result in the target; the rest is the evaluation
+
 [verify]
 probe = "build/rooksac_nn_probe"   # native probe built with the engine (.exe added on Windows)
 positions = 64

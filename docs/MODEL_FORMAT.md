@@ -1,6 +1,6 @@
 # RookSac Model File (.rks) Binary Specification
 
-**Format Version**: 2  
+**Format versions**: 2 (policy and value CNN) and 3 (the same plus a separate value network)  
 **Magic Bytes**: `ROOKSAC2` (8 ASCII bytes: `0x52 0x4F 0x4F 0x4B 0x53 0x41 0x43 0x32`)  
 **Status**: Authoritative
 
@@ -44,14 +44,15 @@ All integers are stored in **little-endian** byte order.
 | Offset | Field Name | Type | Value / Description |
 | :--- | :--- | :--- | :--- |
 | `0x00` | `magic` | `char[8]` | `"ROOKSAC2"` |
-| `0x08` | `format_version` | `uint32_t` | `2` |
+| `0x08` | `format_version` | `uint32_t` | `2` or `3` |
 | `0x0C` | `input_channels` | `uint32_t` | `18` (matches `(18, 8, 8)` position plane schema) |
 | `0x10` | `num_blocks` | `uint32_t` | Count of residual blocks $B \in [1, 32]$ |
 | `0x14` | `channels` | `uint32_t` | Backbone feature channels $C \in [8, 512]$ |
 | `0x18` | `num_actions` | `uint32_t` | Action vocabulary count ($4240$ for Vocab v2.0.0) |
 | `0x1C` | `meta_bytes` | `uint32_t` | Length of UTF-8 JSON metadata block |
 | `0x20` | `payload_bytes` | `uint64_t` | Byte length of float32 weights payload ($N_{\text{floats}} \times 4$) |
-| `0x28` | `reserved` | `uint8_t[24]`| Reserved for future extensions (must be zeroed) |
+| `0x28` | `value_hidden` | `uint32_t` | Version 3: units per side of the value network, a multiple of 8 in $[8, 2048]$. Version 2: zero |
+| `0x2C` | `reserved` | `uint8_t[20]`| Reserved for future extensions (must be zeroed) |
 
 Total header size: **64 bytes**.
 
@@ -105,8 +106,18 @@ The payload contains exactly the following layers in sequence:
    - `valueFc2W`: float32 array of shape `[1, 64]` ($64$ floats)
    - `valueFc2B`: float32 array of shape `[1]` ($1$ float)
 
-Total number of floats:
+5. **Value network** (version 3 only, $H$ = `value_hidden`; see [ML.md](ML.md#the-value-network)):
+   - `featureW`: float32 array of shape `[768, H]`, one row per feature `((own ? 0 : 6) + type) * 64 + square`
+   - `featureB`: float32 array of shape `[H]`
+   - `outputW`: float32 array of shape `[8, 2H]`, one row per piece-count bucket, side to move first
+   - `outputB`: float32 array of shape `[8]`
+
+   When it is present the engine takes leaf values from it and uses the CNN only for the policy. The loader rounds `featureW` and `featureB` to multiples of $2^{-16}$ so that incremental updates are exact.
+
+Total number of floats in version 2:
 $$N_{\text{floats}} = (162C + C) + B \cdot (18C^2 + 2C) + (16C + 16 + 4240 \cdot 1024 + 4240) + (4C + 4 + 16384 + 64 + 64 + 1)$$
+Version 3 adds $768H + H + 16H + 8$.
+
 Expected `payload_bytes` $= N_{\text{floats}} \times 4$.
 
 ---
@@ -125,12 +136,13 @@ The loader computes SHA-256 incrementally over these bytes and strictly rejects 
 The C++ loader enforces:
 1. File size must equal $64 + \text{meta\_bytes} + \text{payload\_bytes} + 32$. Any discrepancy (truncation or trailing bytes) is rejected.
 2. `magic` must match `ROOKSAC2`.
-3. `format_version` must equal `2`.
+3. `format_version` must equal `2` or `3`.
 4. Bounds:
    - `input_channels` $= 18$
    - `num_blocks` $\in [1, 32]$
    - `channels` $\in [8, 512]$
    - `num_actions` $= 4240$
+   - `value_hidden` a multiple of 8 in $[8, 2048]$ for version 3, and 0 for version 2
 5. `payload_bytes` must exactly equal $N_{\text{floats}} \times 4$.
 6. Weights verification: No float value may be NaN or Inf (`std::isnan`, `std::isinf`).
 7. Checksum mismatch fails model loading immediately.

@@ -1,7 +1,8 @@
 """
 tools/export_model.py
 
-Exports PyTorch PolicyValueNet model weights to RookSac native binary format (.rks v2).
+Exports PyTorch PolicyValueNet model weights to RookSac native binary format (.rks).
+Version 2 holds the CNN alone; version 3 appends the value network of research/nn/value_net.py.
 Fuses batch normalization layers into convolutional weights/biases for zero-overhead inference:
   w_fused = w * (gamma / sqrt(var + eps))
   b_fused = (b - mean) * (gamma / sqrt(var + eps)) + beta
@@ -31,9 +32,12 @@ import torch.nn as nn
 
 from research.nn.features import VOCAB_SIZE
 from research.nn.model import PolicyValueNet
+from research.nn.value_data import NO_PIECE
+from research.nn.value_net import ValueNet
 
 MAGIC = b"ROOKSAC2"
-FORMAT_VERSION = 2
+CNN_VERSION = 2
+VALUE_NET_VERSION = 3
 INPUT_CHANNELS = 18
 EXPECTED_VOCAB_SIZE = VOCAB_SIZE  # 4240
 
@@ -101,9 +105,10 @@ def export_rks(
     output_path: str,
     metadata_extra: Optional[Dict[str, Any]] = None,
     checkpoint_path: Optional[str] = None,
+    value_net: Optional[ValueNet] = None,
 ) -> str:
     """
-    Exports model parameters to a binary .rks v2 file atomically.
+    Exports model parameters to a binary .rks file atomically.
     Validates all tensors and writes an appended SHA-256 integrity checksum.
     """
     model.eval()
@@ -150,6 +155,15 @@ def export_rks(
         b_vfc2.tobytes(),
     ])
 
+    # 5. Value network: feature rows, their bias, then one output row per piece-count bucket
+    if value_net is not None:
+        arrays = (value_net.features, value_net.feature_bias, value_net.output.weight, value_net.output.bias)
+        for array in arrays:
+            values = array.detach().cpu().float().numpy().astype("<f4")
+            if not np.all(np.isfinite(values)):
+                raise ValueError("Value network weights contain NaN or Inf values")
+            payload_parts.append(values.tobytes())
+
     weights_bytes = b"".join(payload_parts)
     payload_bytes_len = len(weights_bytes)
 
@@ -169,6 +183,7 @@ def export_rks(
         "num_blocks": num_blocks,
         "channels": channels,
         "num_actions": num_actions,
+        "value_hidden": value_net.hidden if value_net is not None else 0,
         "export_timestamp": datetime.now(timezone.utc).isoformat(),
     }
     if metadata_extra:
@@ -186,22 +201,23 @@ def export_rks(
     # 0x18: num_actions (uint32)
     # 0x1C: meta_bytes (uint32)
     # 0x20: payload_bytes (uint64)
-    # 0x28: reserved (24 bytes)
+    # 0x28: value_hidden (uint32), 0 in version 2
+    # 0x2C: reserved (20 bytes)
     header = bytearray(64)
     header[0:8] = MAGIC
     struct.pack_into(
-        "<IIIIIIQ",
+        "<IIIIIIQI",
         header,
         8,
-        FORMAT_VERSION,
+        CNN_VERSION if value_net is None else VALUE_NET_VERSION,
         INPUT_CHANNELS,
         num_blocks,
         channels,
         num_actions,
         meta_bytes_len,
         payload_bytes_len,
+        value_net.hidden if value_net is not None else 0,
     )
-    # bytes 40..63 are reserved zeros
 
     # Compute SHA-256 over Header + Metadata + Weights
     hasher = hashlib.sha256()

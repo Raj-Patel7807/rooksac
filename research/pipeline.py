@@ -3,7 +3,9 @@
     uv run python -m research.pipeline run --config research/configs/lichess.toml
     uv run python -m research.pipeline run --smoke-test          # tiny bundled fixture, ~1 min
 
-Stages, in order: validate -> extract -> train -> evaluate -> export -> verify -> report.
+Stages, in order: validate -> extract -> train -> evaluate -> value_data -> value_train -> export
+-> verify -> report. The first four produce the policy CNN; the value stages train the small value
+network on Stockfish evaluations found in the same archives; export merges both into one file.
 Each stage can also be run on its own (`python -m research.pipeline train ...`).
 
 Every completed stage writes `stages/<name>.json` with a fingerprint of its configuration and
@@ -30,7 +32,7 @@ from importlib import metadata as importlib_metadata
 from typing import Any, Callable, Dict, List, Optional
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STAGES = ("validate", "extract", "train", "evaluate", "export", "verify", "report")
+STAGES = ("validate", "extract", "train", "evaluate", "value_data", "value_train", "export", "verify", "report")
 SMOKE_FIXTURE = os.path.join(ROOT, "research", "tests", "fixtures", "lichess_2014-01_first300.pgn.zst")
 
 DEFAULT_CONFIG: Dict[str, Dict[str, Any]] = {
@@ -75,6 +77,17 @@ DEFAULT_CONFIG: Dict[str, Dict[str, Any]] = {
         "log_every": 500,
     },
     "evaluate": {"max_positions": 50_000, "batch_size": 512},
+    "value": {
+        "inputs": [],  # archives with [%eval] comments; empty means data.inputs
+        "skip_opening_ply": 6,
+        "train_ratio": 0.96,
+        "val_ratio": 0.02,
+        "hidden": 256,
+        "epochs": 8,
+        "batch_size": 16_384,
+        "lr": 2e-3,
+        "result_weight": 0.2,
+    },
     "verify": {"probe": "build/rooksac_nn_probe", "positions": 64},
 }
 
@@ -86,6 +99,7 @@ SMOKE_OVERRIDES: Dict[str, Dict[str, Any]] = {
     "model": {"blocks": 1, "channels": 16},
     "train": {"epochs": 2, "batch_size": 64, "shuffle_buffer": 2_000, "patience": 2, "log_every": 0},
     "evaluate": {"max_positions": 2_000, "batch_size": 256},
+    "value": {"train_ratio": 0.6, "val_ratio": 0.2, "hidden": 32, "epochs": 2, "batch_size": 128},
     "verify": {"positions": 16},
 }
 
@@ -316,14 +330,44 @@ def stage_evaluate(run: Run) -> Dict:
     return metrics
 
 
+def stage_value_data(run: Run) -> Dict:
+    from research.nn.value_data import extract_value_data
+
+    v = run.config["value"]
+    data_dir = run.path("value", "data")
+    shutil.rmtree(data_dir, ignore_errors=True)
+    inputs = resolve_inputs(v["inputs"]) if v["inputs"] else [i["path"] for i in run.result("validate")["inputs"]]
+    counts = extract_value_data(inputs, data_dir, skip_opening_ply=v["skip_opening_ply"], seed=run.config["data"]["seed"],
+                                train_ratio=v["train_ratio"], val_ratio=v["val_ratio"], workers=run.config["data"]["workers"])
+    for split in ("train", "val", "test"):
+        if counts[split] == 0:
+            raise PipelineError(f"No evaluated positions in the {split} split; add archives that contain [%eval] comments")
+    return {"dir": data_dir, "inputs": [os.path.basename(p) for p in inputs], **counts}
+
+
+def stage_value_train(run: Run) -> Dict:
+    from research.nn.value_data import load_split
+    from research.nn.value_net import evaluate_value_net, load_value_net, train_value_net
+
+    v = run.config["value"]
+    data_dir = run.result("value_data")["dir"]
+    result = train_value_net(data_dir, run.path("value", "best.pt"), hidden=v["hidden"], epochs=v["epochs"],
+                             batch_size=v["batch_size"], lr=v["lr"], result_weight=v["result_weight"],
+                             seed=run.config["data"]["seed"])
+    result["test_metrics"] = evaluate_value_net(load_value_net(result["checkpoint"]), load_split(data_dir, "test"))
+    return result
+
+
 def stage_export(run: Run) -> Dict:
     from research.nn.features import VOCAB_SIZE, VOCAB_VERSION
+    from research.nn.value_net import load_value_net
     from tools.export_model import export_rks
 
     if os.path.exists(run.model_path) and not run.force:
         raise PipelineError(f"{run.model_path} already exists; pass --force to replace it")
     evaluation = run.result("evaluate")
     train = run.result("train")
+    value = run.result("value_train")
     meta = {
         "is_smoke_test": run.smoke,
         "feature_schema_version": "18 planes v2",
@@ -336,17 +380,22 @@ def stage_export(run: Run) -> Dict:
         "dataset_manifest_sha256": run.result("extract")["manifest_sha256"],
         "source_inputs": [{k: i[k] for k in ("name", "sha256")} for i in run.result("validate")["inputs"]],
         "best_val_loss": train["best_val_loss"],
+        "value_config": {k: x for k, x in run.config["value"].items() if k != "inputs"},
+        "value_inputs": run.result("value_data")["inputs"],
+        "value_test_metrics": value["test_metrics"],
         "test_metrics": {k: evaluation[k] for k in ("positions", "policy_top1_acc", "legal_top1_acc",
                                                     "legal_top5_acc", "value_mse", "result_accuracy",
                                                     "decisive_sign_accuracy")},
     }
-    digest = export_rks(_load_best(run), run.model_path, metadata_extra=meta, checkpoint_path=train["best_checkpoint"])
+    digest = export_rks(_load_best(run), run.model_path, metadata_extra=meta, checkpoint_path=train["best_checkpoint"],
+                        value_net=load_value_net(value["checkpoint"]))
     return {"model": run.model_path, "sha256": digest, "bytes": os.path.getsize(run.model_path)}
 
 
 def stage_verify(run: Run) -> Dict:
     from research.nn.dataset import iter_shard_records, manifest_shard_paths
     from research.nn.native_parity import compare_with_native
+    from research.nn.value_net import load_value_net
 
     probe = os.environ.get("ROOKSAC_NN_PROBE") or run.config["verify"]["probe"]
     if os.name == "nt" and not probe.endswith(".exe"):
@@ -361,7 +410,8 @@ def stage_verify(run: Run) -> Dict:
                 break
         if len(fens) >= run.config["verify"]["positions"]:
             break
-    result = compare_with_native(_load_best(run), probe, run.result("export")["model"], fens)
+    result = compare_with_native(_load_best(run), probe, run.result("export")["model"], fens,
+                                 load_value_net(run.result("value_train")["checkpoint"]))
     with open(run.path("parity.json"), "w", encoding="utf-8") as f:
         json.dump(result, f, indent=2)
     if not result["passed"]:
@@ -401,6 +451,8 @@ def stage_report(run: Run) -> Dict:
         "dataset": run.result("extract"),
         "training": {k: v for k, v in run.result("train").items() if k != "history"},
         "evaluation": run.result("evaluate"),
+        "value_data": run.result("value_data"),
+        "value_training": run.result("value_train"),
         "model": run.result("export"),
         "native_parity": run.result("verify"),
     }
@@ -434,6 +486,10 @@ def stage_report(run: Run) -> Dict:
     lines += [f"| {k} | {v['positions']} | {v['legal_top1_acc']} | {v['value_mse']} |" for k, v in ev["by_phase"].items()]
     lines += ["", "| Rating | Positions | Legal top-1 | Value MSE |", "| --- | --- | --- | --- |"]
     lines += [f"| {k} | {v['positions']} | {v['legal_top1_acc']} | {v['value_mse']} |" for k, v in ev["by_rating"].items()]
+    value = manifest["value_training"]
+    lines += ["", f"## Value network ({value['train_positions']} training positions, "
+              f"{run.config['value']['hidden']} hidden units)", "", "| Test metric | Value |", "| --- | --- |"]
+    lines += [f"| {k} | {v:.4f} |" if isinstance(v, float) else f"| {k} | {v} |" for k, v in value["test_metrics"].items()]
     parity = manifest["native_parity"]
     lines += [
         "",
@@ -452,7 +508,8 @@ def stage_report(run: Run) -> Dict:
 
 STAGE_FUNCS: Dict[str, Callable[[Run], Dict]] = {
     "validate": stage_validate, "extract": stage_extract, "train": stage_train, "evaluate": stage_evaluate,
-    "export": stage_export, "verify": stage_verify, "report": stage_report,
+    "value_data": stage_value_data, "value_train": stage_value_train, "export": stage_export, "verify": stage_verify,
+    "report": stage_report,
 }
 
 
@@ -464,6 +521,8 @@ def stage_fingerprint(run: Run, stage: str) -> str:
         "extract": [c["data"], c["filters"]],
         "train": [c["model"], {k: v for k, v in c["train"].items() if k not in ("log_every", "num_workers", "device")}],
         "evaluate": [c["evaluate"]],
+        "value_data": [{k: c["value"][k] for k in ("inputs", "skip_opening_ply", "train_ratio", "val_ratio")}],
+        "value_train": [c["value"]],
         "export": [],
         "verify": [c["verify"]],
         "report": [],

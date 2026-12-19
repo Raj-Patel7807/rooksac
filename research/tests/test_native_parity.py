@@ -12,6 +12,7 @@ import torch
 
 from research.nn.model import PolicyValueNet
 from research.nn.native_parity import compare_with_native
+from research.nn.value_net import ValueNet
 from tools.export_model import export_rks
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -45,11 +46,12 @@ class TestNativeParity(unittest.TestCase):
             for _ in range(3):
                 model(torch.rand(16, 18, 8, 8))
         model.eval()
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "parity.rks")
-            export_rks(model, path)
-            result = compare_with_native(model, find_probe(), path, FENS)
-        self.assertTrue(result["passed"], result)
+        for value_net in (None, ValueNet(48).eval()):  # format version 2, then version 3
+            with self.subTest(value_net=value_net is not None), tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "parity.rks")
+                export_rks(model, path, value_net=value_net)
+                result = compare_with_native(model, find_probe(), path, FENS, value_net)
+                self.assertTrue(result["passed"], result)
 
 
 if __name__ == "__main__":

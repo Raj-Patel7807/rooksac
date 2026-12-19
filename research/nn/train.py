@@ -15,7 +15,7 @@ Features:
 - Checkpointing: last.pt, best.pt (by validation total loss), resume capability.
 - Early stopping based on validation loss patience.
 - Independent test split evaluation only after training/model selection (reports top-1/top-3 acc,
-  value MSE/MAE, value calibration error).
+  value MSE/MAE).
 - Structured logging to CSV and JSON metrics ledger.
 - Strict error handling for empty datasets, corrupted shards, NaN loss, and incompatible checkpoints.
 """
@@ -23,7 +23,6 @@ Features:
 import argparse
 import csv
 import json
-import math
 import os
 import platform
 import random
@@ -175,7 +174,7 @@ def evaluate_dataset(
     Returns dictionary with:
     - total_loss, policy_loss, value_loss
     - policy_top1_acc, policy_top3_acc
-    - value_mse, value_mae, value_calibration_error
+    - value_mse, value_mae
     """
     model.eval()
     total_loss = 0.0
@@ -225,7 +224,6 @@ def evaluate_dataset(
             "policy_top3_acc": 0.0,
             "value_mse": 0.0,
             "value_mae": 0.0,
-            "value_calibration_error": 0.0,
         }
 
     avg_loss = total_loss / total_samples
@@ -243,7 +241,6 @@ def evaluate_dataset(
         "policy_top3_acc": round(top3, 5),
         "value_mse": round(avg_v_loss, 5),
         "value_mae": round(mae, 5),
-        "value_calibration_error": round(abs(math.sqrt(max(0.0, avg_v_loss)) - mae), 5),
     }
 
 
@@ -408,6 +405,11 @@ def run_training_pipeline(
         )
         start_epoch = res_epoch + 1
         best_val_loss = res_best
+        best_checkpoint = os.path.join(os.path.dirname(resume_checkpoint), "best.pt")
+        if os.path.exists(best_checkpoint):
+            # Epochs without improvement before the interruption still count towards patience.
+            best_epoch = torch.load(best_checkpoint, map_location="cpu", weights_only=False)["epoch"]
+            patience_counter = max(0, res_epoch - best_epoch)
         print(f"Resumed at epoch {start_epoch} (previous best val loss: {best_val_loss:.4f})")
 
     # CSV Logging setup
