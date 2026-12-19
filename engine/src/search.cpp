@@ -1,7 +1,9 @@
 #include "rooksac/search.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -271,6 +273,24 @@ std::int32_t quiescenceInternal(
     return bestScore;
 }
 
+/// Late-move reduction in plies: grows with the logarithm of both depth and move number.
+std::uint32_t lmrReduction(std::uint32_t depth, std::size_t moveIndex) noexcept {
+    static const auto table = [] {
+        std::array<std::array<std::uint8_t, 64>, 64> t{};
+        for (std::size_t d = 1; d < 64; ++d) {
+            for (std::size_t i = 1; i < 64; ++i) {
+                t[d][i] = static_cast<std::uint8_t>(0.75 + std::log(d) * std::log(i) / 2.25);
+            }
+        }
+        return t;
+    }();
+    return table[std::min(depth, 63U)][std::min<std::size_t>(moveIndex, 63)];
+}
+
+std::int32_t historyBonus(std::uint32_t depth) noexcept {
+    return static_cast<std::int32_t>(std::min(depth * depth, 400U));
+}
+
 // ─── Enhanced Alpha-Beta (PVS, NMP, LMR, killers, history) ──────────────────
 
 std::int32_t alphaBetaInternal(
@@ -308,7 +328,8 @@ std::int32_t alphaBetaInternal(
             ttMove = ttProbe.move;
             // Can we use TT score for cutoff?
             // Only if depth of searched entry is >= current search depth
-            if (ttProbe.depth >= depth) {
+            // PV nodes are always searched so the reported line stays complete.
+            if (ttProbe.depth >= depth && (beta - alpha == 1 || !context->options.staticPruning)) {
                 if (ttProbe.bound == tt::Bound::Exact) {
                     ++stats.ttCutoffs;
                     return ttProbe.score;
@@ -358,12 +379,26 @@ std::int32_t alphaBetaInternal(
 
     const bool isPvNode = (beta - alpha > 1);  // True when window is wider than null-window
 
+    // ── Static pruning ─────────────────────────────────────────────────────
+    // Near the leaves the static score is a good guess of the outcome. If it beats beta by more than
+    // a few plies could change, trust it. `futile` marks nodes so far below alpha that quiet moves
+    // are skipped in the move loop. Mate scores are never pruned against.
+    const bool staticPruning = context && context->options.staticPruning && !inCheck && !isPvNode &&
+                               !isMateScore(alpha) && !isMateScore(beta);
+    const std::int32_t staticEval = staticPruning ? evaluator(position) : 0;
+    const std::int32_t depthMargin = 80 * static_cast<std::int32_t>(depth);
+    if (staticPruning && depth <= 6 && staticEval - depthMargin >= beta) {
+        return staticEval;
+    }
+    const bool futile = staticPruning && depth <= 4 && staticEval + 100 + depthMargin <= alpha;
+
     // ── Null-move pruning ─────────────────────────────────────────────────
     // Conditions: not in check, not a PV node, sufficient depth, sufficient material.
     // The zugzwang safeguard: require at least one non-pawn piece so that passing a turn
     // is not catastrophically incorrect (e.g., king+pawns endgames are risky).
-    if (context && context->options.nullMovePruning && !inCheck && !isPvNode && depth >= 2) {
-        const std::uint32_t nmpR    = context->options.nullMoveReduction;
+    if (context && context->options.nullMovePruning && !inCheck && !isPvNode && depth >= 2 &&
+        (!staticPruning || staticEval >= beta)) {
+        const std::uint32_t nmpR    = context->options.nullMoveReduction + depth / 6U;
         const std::int32_t minPieces = context->options.nullMoveMinPieces;
 
         // Count non-pawn/king pieces for the side to move
@@ -376,7 +411,7 @@ std::int32_t alphaBetaInternal(
             rooksac::popCount(ownKnights) + rooksac::popCount(ownBishops) +
             rooksac::popCount(ownRooks)   + rooksac::popCount(ownQueens));
 
-        if (nonPawnCount >= minPieces && depth >= nmpR + 1) {
+        if (nonPawnCount >= minPieces && depth >= context->options.nullMoveReduction) {
             UndoState undo;
             position.makeNullMove(undo);
             // A null move is not a real move: no repetition may span it.
@@ -386,7 +421,7 @@ std::int32_t alphaBetaInternal(
                 context->repetitionFloor = context->historyLen - 1;
             }
 
-            const std::uint32_t reducedDepth = depth - 1 - nmpR;
+            const std::uint32_t reducedDepth = depth > nmpR + 1 ? depth - 1 - nmpR : 0;
             const std::int32_t nullScore = -alphaBetaInternal(
                 position, -beta, -(beta - 1), reducedDepth, ply + 1, stats, evaluator, context);
 
@@ -413,18 +448,11 @@ std::int32_t alphaBetaInternal(
     KillerTable*  killers = (context && context->options.killerMoves)  ? context->killers  : nullptr;
     HistoryTable* history = (context && context->options.historyHeuristic) ? context->history : nullptr;
 
-    const std::vector<float>* nodePolicyLogits = nullptr;
-    std::vector<float> nodeLogitsBuf;
-    if (context && context->options.usePolicy && depth >= 3) {
-        auto& neur = neural::getGlobalNeuralEvaluator();
-        if (neur.isLoaded()) {
-            const auto [v, p] = neur.evaluate(position);
-            (void)v;
-            nodeLogitsBuf = p;
-            nodePolicyLogits = &nodeLogitsBuf;
-        }
+    std::vector<float> movePolicy;
+    if (context && context->options.usePolicy && depth >= SearchOptions::kMinPolicyDepth) {
+        movePolicy = neural::getGlobalNeuralEvaluator().movePolicy(position, legalMoves);
     }
-    orderMoves(position, legalMoves, ttMove, killers, ply, history, nodePolicyLogits);
+    orderMoves(position, legalMoves, ttMove, killers, ply, history, movePolicy);
 
     // 6. Fail-soft Alpha-Beta with PVS and LMR
     const std::int32_t originalAlpha = alpha;
@@ -441,9 +469,20 @@ std::int32_t alphaBetaInternal(
             context->pushKey(position.zobristHash());
         }
 
-        const bool isCapture = (m.promotion() != PieceType::None) || [&]() {
-            return undo.capturedPiece != Piece::None;
-        }();
+        const bool isCapture = m.promotion() != PieceType::None || undo.capturedPiece != Piece::None;
+        const bool givesCheck = movegen::isInCheck(position);
+
+        // Once one move has a real score, skip quiet moves that the static score says cannot help,
+        // and the tail of a well-ordered move list at shallow depth.
+        if (staticPruning && bestScore > -kMateScore + kMaxMatePly && !isCapture && !givesCheck &&
+            (futile || (depth <= 4 && i >= 4U + 2U * depth * depth))) {
+            if (context) {
+                context->popKey();
+            }
+            position.unmakeMove(m, undo);
+            bestScore = std::max(bestScore, std::min(alpha, staticEval));
+            continue;
+        }
 
         std::int32_t score = 0;
 
@@ -458,7 +497,6 @@ std::int32_t alphaBetaInternal(
             // - Do not reduce when in check
             // - Do not reduce moves that give check
             // - Do not reduce killer moves
-            const bool givesCheck = movegen::isInCheck(position);
             const bool isKiller = (killers != nullptr && ply < SearchOptions::kMaxKillerPly) &&
                                   ((*killers)[ply][0].encoded() == m.encoded() ||
                                    (*killers)[ply][1].encoded() == m.encoded());
@@ -473,7 +511,10 @@ std::int32_t alphaBetaInternal(
 
             std::uint32_t reduction   = 0U;
             if (doLmr) {
-                reduction = context->options.lmrBaseReduction + (depth / 5U);
+                reduction = lmrReduction(depth, i);
+                if (isPvNode && reduction > 1U) {
+                    --reduction;
+                }
                 ++stats.lmrReductions;
             }
             std::uint32_t searchDepth = (depth > 0) ? (depth - 1) : 0;
@@ -486,12 +527,14 @@ std::int32_t alphaBetaInternal(
             score = -alphaBetaInternal(
                 position, -(alpha + 1), -alpha, searchDepth - reduction, ply + 1, stats, evaluator, context);
 
-            // Re-search conditions: either fail-high beyond alpha, or LMR was active
-            if (score > alpha && (score < beta || reduction > 0)) {
-                if (reduction > 0) {
-                    ++stats.lmrResearches;
-                }
-                // Full-depth, full-window re-search
+            // A reduced move that beats alpha is confirmed at full depth, and only a move that
+            // still beats alpha inside an open window needs the full window.
+            if (score > alpha && reduction > 0) {
+                ++stats.lmrResearches;
+                score = -alphaBetaInternal(
+                    position, -(alpha + 1), -alpha, depth - 1, ply + 1, stats, evaluator, context);
+            }
+            if (score > alpha && score < beta) {
                 score = -alphaBetaInternal(
                     position, -beta, -alpha, depth - 1, ply + 1, stats, evaluator, context);
             }
@@ -522,7 +565,14 @@ std::int32_t alphaBetaInternal(
                     storeKillerMove(*killers, ply, m);
                 }
                 if (history != nullptr) {
-                    updateHistory(*history, position, m, depth);
+                    updateHistory(*history, position, m, historyBonus(depth));
+                    // The quiet moves tried before this one were ordered too high.
+                    for (std::size_t j = 0; j < i; ++j) {
+                        const Move earlier = legalMoves[j];
+                        if (position.pieceAt(earlier.to()) == Piece::None && earlier.promotion() == PieceType::None) {
+                            updateHistory(*history, position, earlier, -historyBonus(depth));
+                        }
+                    }
                 }
             }
 
@@ -812,18 +862,11 @@ SearchResult search(
         }
 
         // Root move ordering: PV move from previous iteration is ordered first
-        const std::vector<float>* rootPolicyLogits = nullptr;
-        std::vector<float> rootLogitsBuf;
+        std::vector<float> rootPolicy;
         if (options.usePolicy) {
-            auto& neur = neural::getGlobalNeuralEvaluator();
-            if (neur.isLoaded()) {
-                const auto [v, p] = neur.evaluate(position);
-                (void)v;
-                rootLogitsBuf = p;
-                rootPolicyLogits = &rootLogitsBuf;
-            }
+            rootPolicy = neural::getGlobalNeuralEvaluator().movePolicy(position, legalMoves);
         }
-        orderMoves(position, legalMoves, pvMove, context.killers, 0, context.history, rootPolicyLogits);
+        orderMoves(position, legalMoves, pvMove, context.killers, 0, context.history, rootPolicy);
 
         // ── Aspiration windows ───────────────────────────────────────────────
         // Use full window for depth 1 (no prior score to center on).
@@ -854,8 +897,15 @@ SearchResult search(
                 UndoState undo;
                 (void)position.makeMove(m, undo);
                 context.pushKey(position.zobristHash());
-                const std::int32_t score = -alphaBetaInternal(
-                    position, -beta, -alpha, currentDepth - 1, 1, lastCompletedResult.stats, evaluator, &context);
+                const auto searchMove = [&](std::int32_t upper) {
+                    return -alphaBetaInternal(position, -upper, -alpha, currentDepth - 1, 1,
+                                              lastCompletedResult.stats, evaluator, &context);
+                };
+                const bool nullWindow = options.pvSearch && i > 0 && alpha > -kInfinity;
+                std::int32_t score = searchMove(nullWindow ? alpha + 1 : beta);
+                if (nullWindow && score > alpha && score < beta && !context.aborted) {
+                    score = searchMove(beta);
+                }
                 context.popKey();
                 position.unmakeMove(m, undo);
 
@@ -869,6 +919,9 @@ SearchResult search(
                 }
                 if (score > alpha) {
                     alpha = score;
+                }
+                if (alpha >= beta) {
+                    break;
                 }
             }
 
@@ -894,7 +947,15 @@ SearchResult search(
 
         if (context.aborted) {
             lastCompletedResult.interrupted = true;
-            break;  // Discard partial/incomplete iteration!
+            // The previous best move is searched first, so any move that beat it in this deeper,
+            // unfinished iteration is the better choice. Bounds from a failed window do not count.
+            if (iterationBestScore > aspirationAlpha && iterationBestScore < aspirationBeta &&
+                iterationBestMove->encoded() != lastCompletedResult.bestMove->encoded()) {
+                lastCompletedResult.bestMove = iterationBestMove;
+                lastCompletedResult.score    = iterationBestScore;
+                lastCompletedResult.pv       = extractPv(position, ttable, *iterationBestMove);
+            }
+            break;
         }
 
         // Iteration fully completed: update lastCompletedResult

@@ -49,7 +49,7 @@ struct SearchOptions {
     /// \brief Enable Late Move Reductions (LMR).
     ///
     /// Moves searched late in the move list (well after the PV and captures) and at
-    /// sufficient depth are searched at a depth-scaled reduction. On a fail-high
+    /// sufficient depth are reduced by 0.75 + ln(depth) * ln(move number) / 2.25 plies. On a fail-high
     /// (the reduced search exceeds alpha), the position is re-searched at full depth.
     /// Using conservative conditions avoids missing tactical solutions.
     bool lmr = true;
@@ -60,8 +60,9 @@ struct SearchOptions {
     /// \brief Minimum move index (0-based) beyond which LMR is applied.
     std::uint32_t lmrMoveThreshold = 3;
 
-    /// \brief Base LMR reduction in plies (depth-scaled formula adds depth/5 on top).
-    std::uint32_t lmrBaseReduction = 1;
+    /// \brief Prune with the static evaluation near the leaves: reverse futility, futility and
+    /// late-move pruning. Never applied in check, at PV nodes or against mate scores.
+    bool staticPruning = true;
 
     /// \brief Enable the killer move heuristic.
     ///
@@ -72,7 +73,7 @@ struct SearchOptions {
     /// \brief Enable the history heuristic for quiet move ordering.
     ///
     /// A 12x64 table tracks how frequently each (piece, to-square) combination causes
-    /// a beta cutoff at depth d (bonus = d^2). Quiet moves beyond killers are ordered
+    /// a beta cutoff at depth d (bonus = d^2, and the same penalty for the quiets tried first). Quiet moves beyond killers are ordered
     /// by this score, producing better cutoffs in subsequent iterations.
     bool historyHeuristic = true;
 
@@ -85,6 +86,9 @@ struct SearchOptions {
     /// \brief Enable policy network guidance in move ordering.
     /// When true and policy logits are available, they refine ranking within tactical tiers.
     bool usePolicy = false;
+
+    /// \brief Remaining depth below which the policy network costs more than it saves.
+    static constexpr std::uint32_t kMinPolicyDepth = 5;
 
     /// \brief Maximum ply depth for which killer moves are tracked.
     static constexpr std::uint32_t kMaxKillerPly = 64;
@@ -100,6 +104,7 @@ struct SearchOptions {
         opts.pvSearch           = false;
         opts.nullMovePruning    = false;
         opts.lmr                = false;
+        opts.staticPruning      = false;
         opts.killerMoves        = false;
         opts.historyHeuristic   = false;
         opts.checkExtension     = false;

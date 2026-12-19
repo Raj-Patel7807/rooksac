@@ -12,6 +12,8 @@
 #include <vector>
 
 #include "rooksac/legal_movegen.hpp"
+#include "rooksac/evaluation.hpp"
+#include "rooksac/move_order.hpp"
 #include "rooksac/neural_evaluator.hpp"
 #include "rooksac/position.hpp"
 #include "rooksac/search.hpp"
@@ -214,9 +216,7 @@ void testModelLoadingAndFallback() {
 
     // 3. Fallback evaluation produces valid classical centipawn score
     auto pos = Position::startPosition();
-    const auto [score, logits] = evaluator.evaluate(pos);
-    require(score >= -100 && score <= 100, "Fallback score is within reasonable starting bounds");
-    require(logits.size() == kActionVocabSize, "Logits vector allocated to vocabulary size");
+    require(evaluator.evaluateSideToMove(pos) == eval::evaluateSideToMove(pos), "Fallback score is the classical one");
 }
 
 void testModelFormatRejectionAndIntegrityChecks() {
@@ -297,7 +297,8 @@ void testRealModelInference() {
     require(evaluator.metadata().channels == 32, "Model has 32 channels");
 
     auto pos = Position::startPosition();
-    const auto [score, logits] = evaluator.evaluate(pos);
+    const auto [value, logits] = evaluator.forwardPass(encodePosition(pos));
+    require(value > -1.0f && value < 1.0f, "Value is a tanh output");
     require(logits.size() == kActionVocabSize, "Logits size is 4240");
 
     // Symmetry check: mirror positions
@@ -326,27 +327,13 @@ void testSearchRunsWithNeuralEvaluator() {
     require(res.completedDepth == 2, "Search completes requested depth 2");
 }
 
-void testPolicyOrderingOnlyRanksLegalMoves() {
-    auto pos = Position::startPosition();
-    MoveList legalMoves;
-    movegen::generateLegalMoves(pos, legalMoves);
-    const std::size_t countBefore = legalMoves.size();
-
-    NeuralEvaluator evaluator;
-    evaluator.loadModel("", /*allowFallback=*/true);
-    evaluator.orderMovesByPolicy(pos, legalMoves);
-
-    require(legalMoves.size() == countBefore, "Move count strictly preserved after policy ordering");
-    for (std::size_t i = 0; i < legalMoves.size(); ++i) {
-        require(movegen::isLegalMove(pos, legalMoves[i]), "Every move remains strictly legal");
-    }
-}
-
 // Writes a valid 1-block, 8-channel .rks file whose convolution and dense weights are all
 // zero. The trunk output is therefore zero, so the policy logits equal the policy bias and
 // the white value equals tanh(value bias). This exercises the loaded-model path on every
 // checkout without needing a trained model.
-std::string writeSyntheticModel(const std::vector<float>& policyBias, float valueBias) {
+// A non-empty valueNet (8 hidden units) is appended as format version 3.
+std::string writeSyntheticModel(const std::vector<float>& policyBias, float valueBias,
+                                const std::vector<float>& valueNet = {}) {
     constexpr std::uint32_t blocks = 1;
     constexpr std::uint32_t ch = 8;
     const std::uint32_t actions = static_cast<std::uint32_t>(kActionVocabSize);
@@ -360,15 +347,18 @@ std::string writeSyntheticModel(const std::vector<float>& policyBias, float valu
     payload.insert(payload.end(), policyBias.begin(), policyBias.end());
     zeros(4 * ch + 4 + 64 * 4 * 64 + 64 + 64);     // value conv, fc1, fc2 weights
     payload.push_back(valueBias);
+    payload.insert(payload.end(), valueNet.begin(), valueNet.end());
 
     const std::string meta = R"({"synthetic":true})";
     std::array<std::uint8_t, 64> header{};
     std::memcpy(header.data(), "ROOKSAC2", 8);
-    const std::uint32_t fields[] = {2U, static_cast<std::uint32_t>(kInputChannels), blocks, ch, actions,
+    const std::uint32_t fields[] = {valueNet.empty() ? 2U : 3U, static_cast<std::uint32_t>(kInputChannels), blocks, ch, actions,
                                     static_cast<std::uint32_t>(meta.size())};
     std::memcpy(header.data() + 8, fields, sizeof(fields));
     const std::uint64_t payloadBytes = payload.size() * sizeof(float);
     std::memcpy(header.data() + 32, &payloadBytes, sizeof(payloadBytes));
+    const std::uint32_t valueHidden = valueNet.empty() ? 0U : 8U;
+    std::memcpy(header.data() + 40, &valueHidden, sizeof(valueHidden));
 
     crypto::Sha256 hasher;
     hasher.update(header.data(), header.size());
@@ -412,15 +402,51 @@ void testSyntheticModelValuePolicyAndReload() {
     require(black.hasValue(), "Black-to-move FEN parses");
     require(evaluator.evaluateSideToMove(*black) == valueToCentipawns(-0.5f), "Black to move uses -value");
 
-    const std::size_t countBefore = legalMoves.size();
-    evaluator.orderMovesByPolicy(pos, legalMoves);
-    require(legalMoves.size() == countBefore, "Policy ordering keeps every legal move");
+    const std::vector<float> movePolicy = evaluator.movePolicy(pos, legalMoves);
+    require(movePolicy.size() == legalMoves.size(), "One policy logit per legal move");
+    search::orderMoves(pos, legalMoves, std::nullopt, nullptr, 0, nullptr, movePolicy);
+    require(movePolicy.size() == legalMoves.size(), "Policy ordering keeps every legal move");
     require(legalMoves[0].encoded() == preferred.encoded(), "Highest-logit legal move is ordered first");
 
     // A failed reload must unload the previous model instead of keeping stale weights.
     require(!evaluator.loadModel("non_existent_model.rks", /*allowFallback=*/false), "Missing reload fails");
     require(!evaluator.isLoaded(), "Failed reload leaves no model loaded");
 
+    std::filesystem::remove(path);
+}
+
+// A value network whose only hidden unit counts the side's own pawns: 0.1 per pawn, squared by the
+// activation. Its output is own minus enemy, so the expected logit is easy to work out by hand.
+void testValueNetworkPerspective() {
+    constexpr std::size_t hidden = 8;
+    std::vector<float> net(kValueFeatures * hidden + hidden, 0.0f);
+    for (std::size_t sq = 0; sq < 64; ++sq) {
+        net[sq * hidden] = 0.1f;
+    }
+    std::vector<float> outputs(kValueBuckets * 2 * hidden, 0.0f);
+    for (std::size_t bucket = 0; bucket < kValueBuckets; ++bucket) {
+        outputs[bucket * 2 * hidden] = 1.0f;
+        outputs[bucket * 2 * hidden + hidden] = -1.0f;
+    }
+    net.insert(net.end(), outputs.begin(), outputs.end());
+    net.insert(net.end(), kValueBuckets, 0.0f);
+
+    const std::string path = writeSyntheticModel(std::vector<float>(kActionVocabSize, 0.0f), 0.0f, net);
+    NeuralEvaluator evaluator;
+    require(evaluator.loadModel(path, /*allowFallback=*/false), "Version 3 model loads strictly");
+    require(evaluator.hasValueNetwork() && evaluator.metadata().valueHidden == hidden, "Value network is reported");
+
+    const auto logit = [&](const char* fen) {
+        const auto position = Position::fromFen(fen);
+        require(position.hasValue(), "Value network FEN parses");
+        return evaluator.valueNetLogit(*position);
+    };
+    // Three pawns against one: 0.3^2 - 0.1^2.
+    require(std::abs(logit("4k3/7p/8/8/8/8/PPP5/4K3 w - - 0 1") - 0.08f) < 1e-6f, "White to move, White ahead");
+    require(std::abs(logit("4k3/7p/8/8/8/8/PPP5/4K3 b - - 0 1") + 0.08f) < 1e-6f, "Black to move, White ahead");
+    require(std::abs(logit("4k3/ppp5/8/8/8/8/7P/4K3 b - - 0 1") - 0.08f) < 1e-6f, "Colours reversed");
+    const auto position = Position::fromFen("4k3/7p/8/8/8/8/PPP5/4K3 w - - 0 1");
+    require(evaluator.evaluateSideToMove(*position) == 28, "The logit is converted to centipawns");
     std::filesystem::remove(path);
 }
 
@@ -517,8 +543,8 @@ int main() {
     testModelFormatRejectionAndIntegrityChecks();
     testRealModelInference();
     testSearchRunsWithNeuralEvaluator();
-    testPolicyOrderingOnlyRanksLegalMoves();
     testSyntheticModelValuePolicyAndReload();
+    testValueNetworkPerspective();
     testUciReportsModelErrorsAndEvaluationUse();
 
     std::cout << "All native neural evaluator tests passed successfully.\n";

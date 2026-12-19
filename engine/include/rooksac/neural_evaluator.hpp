@@ -148,6 +148,16 @@ enum class EvalMode {
 /// Clamped safely to avoid division by zero or infinities.
 [[nodiscard]] std::int32_t valueToCentipawns(float value, float K = 1.0f) noexcept;
 
+/// A value logit in centipawns: 400 * log10((1 + v) / (1 - v)) for v = tanh(logit).
+inline constexpr float kCentipawnsPerLogit = 347.4356f;
+
+/// Neural scores stay well below the mate range.
+inline constexpr float kMaxNeuralScore = 10'000.0f;
+
+/// Value network input features ([own/enemy][piece type][square]) and output rows (by piece count).
+inline constexpr std::size_t kValueFeatures = 768;
+inline constexpr std::size_t kValueBuckets = 8;
+
 /// \brief Neural evaluator model metadata.
 struct ModelMetadata {
     std::string name = "RookSac-PolicyValueNet";
@@ -156,17 +166,33 @@ struct ModelMetadata {
     std::uint32_t numBlocks = 0;
     std::uint32_t channels = 0;
     std::uint32_t numActions = 0;
+    std::uint32_t valueHidden = 0;  ///< Width of the value network; 0 when the CNN supplies the value.
     std::string sourcePath;
     std::string jsonMetadata;
     bool isLoaded = false;
 };
 
-/// \brief ResNet block weights for native forward pass.
+/// \brief Convolution weights in [kernel cell][in channel][out channel] order.
+struct NativeConv {
+    std::size_t inChannels = 0;
+    std::size_t outChannels = 0;
+    std::size_t kernelSize = 0;
+    std::vector<float> weights;
+    std::vector<float> biases;
+};
+
 struct NativeResBlock {
-    std::vector<float> w1; // [channels, channels, 3, 3]
-    std::vector<float> b1; // [channels]
-    std::vector<float> w2; // [channels, channels, 3, 3]
-    std::vector<float> b2; // [channels]
+    NativeConv first;
+    NativeConv second;
+};
+
+/// \brief Small two-perspective network used for leaf values (research/nn/value_net.py).
+struct ValueNetwork {
+    std::size_t hidden = 0;
+    std::vector<float> featureW;  // [kValueFeatures][hidden]
+    std::vector<float> featureB;  // [hidden]
+    std::vector<float> outputW;   // [kValueBuckets][2 * hidden]
+    std::vector<float> outputB;   // [kValueBuckets]
 };
 
 /// \brief Standalone native lightweight forward-pass neural inference engine.
@@ -188,9 +214,10 @@ public:
     /// \brief Why the last loadModel call failed, without the file path; empty after a success.
     [[nodiscard]] const std::string& lastError() const noexcept { return lastError_; }
 
-    /// \brief Forward passes run since the last resetCounters(): value-only leaf evaluations
-    /// (evaluateSideToMove) and full passes with policy logits (evaluate). Fallback
-    /// evaluations while no model is loaded are not counted.
+    /// \brief Whether leaf values come from the fast value network (format version 3).
+    [[nodiscard]] bool hasValueNetwork() const noexcept { return valueNet_.hidden != 0; }
+
+    /// \brief Network evaluations since the last resetCounters(): leaf values and move policies.
     [[nodiscard]] std::uint64_t valueEvaluations() const noexcept { return valueEvaluations_; }
     [[nodiscard]] std::uint64_t policyEvaluations() const noexcept { return policyEvaluations_; }
     void resetCounters() noexcept {
@@ -198,24 +225,23 @@ public:
         policyEvaluations_ = 0;
     }
 
-    /// \brief Evaluates the position and returns (valueScoreCentipawns, policyLogits).
-    /// Value is returned from the perspective of the side to move (matching search convention).
-    [[nodiscard]] std::pair<std::int32_t, std::vector<float>> evaluate(const Position& position) const;
-
-    /// \brief Convenience method returning the centipawn score for the side to move.
+    /// \brief Centipawn score for the side to move; Classical while no model is loaded.
     [[nodiscard]] std::int32_t evaluateSideToMove(const Position& position) const;
 
-    /// \brief Re-orders the provided legal moves in-place based on descending policy logits.
-    /// Evaluates policy solely on the given legal moves; never creates or accepts non-legal moves.
-    void orderMovesByPolicy(const Position& position, MoveList& moves) const;
+    /// \brief Policy logit of each given legal move, in the same order.
+    [[nodiscard]] std::vector<float> movePolicy(const Position& position, const MoveList& moves) const;
 
-    /// \brief Directly runs forward pass on a feature tensor, returning raw (whiteValueInMinus1To1, policyLogits).
+    /// \brief Runs the whole CNN and returns (White's value in [-1, 1], all policy logits).
     [[nodiscard]] std::pair<float, std::vector<float>> forwardPass(const FeatureTensor& input) const;
 
+    /// \brief Raw side-to-move output of the value network. Requires hasValueNetwork().
+    [[nodiscard]] float valueNetLogit(const Position& position) const;
+
 private:
-    /// Shared forward pass; computePolicy=false returns an empty logits vector.
-    [[nodiscard]] std::pair<float, std::vector<float>> forwardImpl(const FeatureTensor& input,
-                                                                   bool computePolicy) const;
+    [[nodiscard]] std::vector<float> runTower(const FeatureTensor& input) const;
+    [[nodiscard]] std::vector<float> policyFeatures(const std::vector<float>& tower) const;
+    [[nodiscard]] float policyLogit(const std::vector<float>& features, std::size_t action) const noexcept;
+    [[nodiscard]] float cnnValueLogit(const std::vector<float>& tower) const;
 
     ModelMetadata metadata_{};
     bool fallbackMode_ = false;
@@ -224,24 +250,21 @@ private:
     mutable std::uint64_t valueEvaluations_ = 0;
     mutable std::uint64_t policyEvaluations_ = 0;
 
-    // Weights
-    std::vector<float> convInW_; // [channels, 18, 3, 3]
-    std::vector<float> convInB_; // [channels]
+    // Reused between leaf evaluations to avoid allocating.
+    mutable std::vector<float> ownAccumulator_;
+    mutable std::vector<float> enemyAccumulator_;
+
+    NativeConv convIn_;
     std::vector<NativeResBlock> blocks_;
-
-    // Policy head
-    std::vector<float> policyConvW_; // [16, channels, 1, 1]
-    std::vector<float> policyConvB_; // [16]
-    std::vector<float> policyFcW_;   // [kActionVocabSize, 16 * 64]
-    std::vector<float> policyFcB_;   // [kActionVocabSize]
-
-    // Value head
-    std::vector<float> valueConvW_; // [4, channels, 1, 1]
-    std::vector<float> valueConvB_; // [4]
+    NativeConv policyConv_;
+    std::vector<float> policyFcW_;  // [kActionVocabSize, 16 * 64]
+    std::vector<float> policyFcB_;  // [kActionVocabSize]
+    NativeConv valueConv_;
     std::vector<float> valueFc1W_;  // [64, 4 * 64]
     std::vector<float> valueFc1B_;  // [64]
     std::vector<float> valueFc2W_;  // [1, 64]
     std::vector<float> valueFc2B_;  // [1]
+    ValueNetwork valueNet_;
 };
 
 /// \brief Returns the global neural evaluator singleton.

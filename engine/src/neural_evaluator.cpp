@@ -1,6 +1,8 @@
 #include "rooksac/neural_evaluator.hpp"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -17,81 +19,93 @@ namespace neural {
 
 namespace {
 
-// Magic header bytes for RookSac native model format v2
+// Magic header bytes, shared by format versions 2 and 3
 constexpr char kMagicHeader[8] = {'R', 'O', 'O', 'K', 'S', 'A', 'C', '2'};
-constexpr std::uint32_t kSupportedFormatVersion = 2;
+constexpr std::uint32_t kCnnValueVersion = 2;    // value from the CNN's own head
+constexpr std::uint32_t kValueNetVersion = 3;    // value from the separate value network
 constexpr std::size_t kHeaderSize = 64;
 constexpr std::size_t kSha256DigestSize = 32;
 
-void conv2d(
-    const float* in,
-    std::size_t inChannels,
-    std::size_t height,
-    std::size_t width,
-    const float* weights,
-    const float* biases,
-    std::size_t outChannels,
-    std::size_t kernelSize,
-    float* out,
-    bool applyRelu = true) noexcept {
-    const int pad = static_cast<int>(kernelSize / 2);
-    const int H = static_cast<int>(height);
-    const int W = static_cast<int>(width);
-
-    for (std::size_t oc = 0; oc < outChannels; ++oc) {
-        const float bias = biases ? biases[oc] : 0.0f;
-        const float* kWeights = weights + oc * (inChannels * kernelSize * kernelSize);
-
-        for (int r = 0; r < H; ++r) {
-            for (int c = 0; c < W; ++c) {
-                float sum = bias;
-
-                for (std::size_t ic = 0; ic < inChannels; ++ic) {
-                    const float* inChannel = in + ic * (height * width);
-                    const float* kw = kWeights + ic * (kernelSize * kernelSize);
-
-                    for (int kr = 0; kr < static_cast<int>(kernelSize); ++kr) {
-                        const int inR = r + kr - pad;
-                        if (inR < 0 || inR >= H) continue;
-
-                        for (int kc = 0; kc < static_cast<int>(kernelSize); ++kc) {
-                            const int inC = c + kc - pad;
-                            if (inC < 0 || inC >= W) continue;
-
-                            sum += inChannel[inR * W + inC] * kw[kr * static_cast<int>(kernelSize) + kc];
+/// Stride-1, same-padded convolution plus ReLU on an 8x8 board. Activations are stored square by
+/// square ([square][channel]), so each non-zero input adds one contiguous weight row to the
+/// output. One-hot inputs and ReLU outputs are mostly zero, and those rows are skipped.
+/// The fixed-size accumulator lets the compiler keep a block of output channels in registers.
+template <std::size_t kLanes>
+void convolveChannels(const NativeConv& layer, const float* in, float* out, bool applyRelu, std::size_t firstOut) noexcept {
+    const int pad = static_cast<int>(layer.kernelSize / 2);
+    const int kernel = static_cast<int>(layer.kernelSize);
+    for (int rank = 0; rank < 8; ++rank) {
+        for (int file = 0; file < 8; ++file) {
+            std::array<float, kLanes> acc;
+            std::copy_n(layer.biases.data() + firstOut, kLanes, acc.data());
+            for (int kr = 0; kr < kernel; ++kr) {
+                for (int kf = 0; kf < kernel; ++kf) {
+                    const int r = rank + kr - pad;
+                    const int f = file + kf - pad;
+                    if (r < 0 || r >= 8 || f < 0 || f >= 8) continue;
+                    const float* x = in + static_cast<std::size_t>(r * 8 + f) * layer.inChannels;
+                    const float* w = layer.weights.data() + firstOut +
+                                     static_cast<std::size_t>(kr * kernel + kf) * layer.inChannels * layer.outChannels;
+                    for (std::size_t ic = 0; ic < layer.inChannels; ++ic, w += layer.outChannels) {
+                        const float scale = x[ic];
+                        if (scale == 0.0f) continue;
+                        for (std::size_t lane = 0; lane < kLanes; ++lane) {
+                            acc[lane] += scale * w[lane];
                         }
                     }
                 }
-
-                if (applyRelu && sum < 0.0f) {
-                    sum = 0.0f;
-                }
-                out[oc * (height * width) + (static_cast<std::size_t>(r) * width + static_cast<std::size_t>(c))] = sum;
+            }
+            float* target = out + static_cast<std::size_t>(rank * 8 + file) * layer.outChannels + firstOut;
+            for (std::size_t lane = 0; lane < kLanes; ++lane) {
+                target[lane] = applyRelu ? std::max(acc[lane], 0.0f) : acc[lane];
             }
         }
     }
 }
 
-void dense(
-    const float* in,
-    std::size_t inFeatures,
-    const float* weights,
-    const float* biases,
-    std::size_t outFeatures,
-    float* out,
-    bool applyRelu = false) noexcept {
-    for (std::size_t of = 0; of < outFeatures; ++of) {
-        float sum = biases ? biases[of] : 0.0f;
-        const float* wRow = weights + of * inFeatures;
-        for (std::size_t ifeat = 0; ifeat < inFeatures; ++ifeat) {
-            sum += in[ifeat] * wRow[ifeat];
-        }
-        if (applyRelu && sum < 0.0f) {
-            sum = 0.0f;
-        }
-        out[of] = sum;
+void convolve(const NativeConv& layer, const float* in, float* out, bool applyRelu) noexcept {
+    std::size_t done = 0;
+    for (; done + 32 <= layer.outChannels; done += 32) {
+        convolveChannels<32>(layer, in, out, applyRelu, done);
+    }
+    for (; done + 8 <= layer.outChannels; done += 8) {
+        convolveChannels<8>(layer, in, out, applyRelu, done);
+    }
+    for (; done < layer.outChannels; ++done) {
+        convolveChannels<1>(layer, in, out, applyRelu, done);
     }
 }
+
+/// Dot product in eight independent lanes, so it vectorises without relaxed floating-point rules.
+float dot(const float* a, const float* b, std::size_t count) noexcept {
+    std::array<float, 8> lanes{};
+    std::size_t i = 0;
+    for (; i + 8 <= count; i += 8) {
+        for (std::size_t lane = 0; lane < 8; ++lane) {
+            lanes[lane] += a[i + lane] * b[i + lane];
+        }
+    }
+    float sum = 0.0f;
+    for (; i < count; ++i) {
+        sum += a[i] * b[i];
+    }
+    for (const float lane : lanes) {
+        sum += lane;
+    }
+    return sum;
+}
+
+/// Reorders [square][channel] activations to the [channel][square] order dense layers expect.
+void flattenByChannel(const float* in, std::size_t channels, float* out) noexcept {
+    for (std::size_t sq = 0; sq < kBoardSquares; ++sq) {
+        for (std::size_t c = 0; c < channels; ++c) {
+            out[c * kBoardSquares + sq] = in[sq * channels + c];
+        }
+    }
+}
+
+constexpr std::size_t kPolicyFeatures = 16 * kBoardSquares;
+constexpr std::size_t kCnnValueFeatures = 4 * kBoardSquares;
 
 }  // namespace
 
@@ -159,6 +173,7 @@ bool NeuralEvaluator::loadModel(std::string_view modelPath, bool allowFallback) 
     // Any load attempt unloads the previous model first, so a failed load can never leave
     // stale metadata pointing at partially overwritten weights.
     metadata_ = ModelMetadata{};
+    valueNet_ = ValueNetwork{};
     fallbackMode_ = false;
     lastError_.clear();
 
@@ -170,6 +185,7 @@ bool NeuralEvaluator::loadModel(std::string_view modelPath, bool allowFallback) 
         lastError_ = reason.str();
         std::cerr << "NeuralEvaluator error: " << lastError_ << " (" << modelPath << ")\n";
         metadata_ = ModelMetadata{};
+        valueNet_ = ValueNetwork{};
         fallbackMode_ = allowFallback;
         return allowFallback;
     };
@@ -214,6 +230,7 @@ bool NeuralEvaluator::loadModel(std::string_view modelPath, bool allowFallback) 
     std::uint32_t numActions = 0;
     std::uint32_t metaBytes = 0;
     std::uint64_t payloadBytes = 0;
+    std::uint32_t valueHidden = 0;
 
     std::memcpy(&version, headerBytes.data() + 8, sizeof(version));
     std::memcpy(&inputChannels, headerBytes.data() + 12, sizeof(inputChannels));
@@ -222,9 +239,12 @@ bool NeuralEvaluator::loadModel(std::string_view modelPath, bool allowFallback) 
     std::memcpy(&numActions, headerBytes.data() + 24, sizeof(numActions));
     std::memcpy(&metaBytes, headerBytes.data() + 28, sizeof(metaBytes));
     std::memcpy(&payloadBytes, headerBytes.data() + 32, sizeof(payloadBytes));
+    std::memcpy(&valueHidden, headerBytes.data() + 40, sizeof(valueHidden));
 
     // Bounds and safety verification
-    if (version != kSupportedFormatVersion ||
+    const bool hasValueNet = version == kValueNetVersion;
+    if ((version != kCnnValueVersion && !hasValueNet) ||
+        (hasValueNet ? (valueHidden < 8 || valueHidden > 2048) : valueHidden != 0) ||
         inputChannels != kInputChannels ||
         numBlocks < 1 || numBlocks > 32 ||
         channels < 8 || channels > 512 ||
@@ -239,8 +259,11 @@ bool NeuralEvaluator::loadModel(std::string_view modelPath, bool allowFallback) 
     const std::size_t resBlockFloats = numBlocks * (2 * (channels * channels * 3 * 3) + 2 * channels);
     const std::size_t policyFloats = (16 * channels * 1 * 1 + 16) + (numActions * 16 * 64 + numActions);
     const std::size_t valueFloats = (4 * channels * 1 * 1 + 4) + (64 * 4 * 64 + 64) + (1 * 64 + 1);
+    const std::size_t valueNetFloats = hasValueNet
+        ? kValueFeatures * valueHidden + valueHidden + kValueBuckets * 2 * valueHidden + kValueBuckets
+        : 0;
     const std::uint64_t expectedPayloadBytes = static_cast<std::uint64_t>(
-        (convInFloats + resBlockFloats + policyFloats + valueFloats) * sizeof(float));
+        (convInFloats + resBlockFloats + policyFloats + valueFloats + valueNetFloats) * sizeof(float));
 
     if (payloadBytes != expectedPayloadBytes) {
         return fail("Payload byte count mismatch in header (got "
@@ -280,40 +303,60 @@ bool NeuralEvaluator::loadModel(std::string_view modelPath, bool allowFallback) 
         return true;
     };
 
+    // Convolutions are stored [out][in][row][col] and reordered for convolve().
+    auto readConv = [&](NativeConv& conv, std::size_t in, std::size_t out, std::size_t kernel) -> bool {
+        std::vector<float> stored;
+        if (!readWeights(stored, out * in * kernel * kernel) || !readWeights(conv.biases, out)) {
+            return false;
+        }
+        conv.inChannels = in;
+        conv.outChannels = out;
+        conv.kernelSize = kernel;
+        conv.weights.resize(stored.size());
+        for (std::size_t oc = 0; oc < out; ++oc) {
+            for (std::size_t ic = 0; ic < in; ++ic) {
+                for (std::size_t cell = 0; cell < kernel * kernel; ++cell) {
+                    conv.weights[(cell * in + ic) * out + oc] = stored[(oc * in + ic) * kernel * kernel + cell];
+                }
+            }
+        }
+        return true;
+    };
+
     // 3. Read Weights Payload
-    // 3.1 Conv In
-    if (!readWeights(convInW_, channels * kInputChannels * 3 * 3) ||
-        !readWeights(convInB_, channels)) {
+    if (!readConv(convIn_, kInputChannels, channels, 3)) {
         return fail(nonFiniteWeight ? "NaN or Inf weight in" : "Truncated", " input convolution weights");
     }
 
-    // 3.2 ResBlocks
     blocks_.resize(numBlocks);
     for (std::size_t b = 0; b < numBlocks; ++b) {
-        if (!readWeights(blocks_[b].w1, channels * channels * 3 * 3) ||
-            !readWeights(blocks_[b].b1, channels) ||
-            !readWeights(blocks_[b].w2, channels * channels * 3 * 3) ||
-            !readWeights(blocks_[b].b2, channels)) {
+        if (!readConv(blocks_[b].first, channels, channels, 3) || !readConv(blocks_[b].second, channels, channels, 3)) {
             return fail(nonFiniteWeight ? "NaN or Inf weight in" : "Truncated", " residual block ", b, " weights");
         }
     }
 
-    // 3.3 Policy Head
-    if (!readWeights(policyConvW_, 16 * channels * 1 * 1) ||
-        !readWeights(policyConvB_, 16) ||
+    if (!readConv(policyConv_, channels, 16, 1) ||
         !readWeights(policyFcW_, numActions * 16 * 64) ||
         !readWeights(policyFcB_, numActions)) {
         return fail(nonFiniteWeight ? "NaN or Inf weight in" : "Truncated", " policy head weights");
     }
 
-    // 3.4 Value Head
-    if (!readWeights(valueConvW_, 4 * channels * 1 * 1) ||
-        !readWeights(valueConvB_, 4) ||
+    if (!readConv(valueConv_, channels, 4, 1) ||
         !readWeights(valueFc1W_, 64 * 4 * 64) ||
         !readWeights(valueFc1B_, 64) ||
         !readWeights(valueFc2W_, 1 * 64) ||
         !readWeights(valueFc2B_, 1)) {
         return fail(nonFiniteWeight ? "NaN or Inf weight in" : "Truncated", " value head weights");
+    }
+
+    if (hasValueNet) {
+        valueNet_.hidden = valueHidden;
+        if (!readWeights(valueNet_.featureW, kValueFeatures * valueHidden) ||
+            !readWeights(valueNet_.featureB, valueHidden) ||
+            !readWeights(valueNet_.outputW, kValueBuckets * 2 * valueHidden) ||
+            !readWeights(valueNet_.outputB, kValueBuckets)) {
+            return fail(nonFiniteWeight ? "NaN or Inf weight in" : "Truncated", " value network weights");
+        }
     }
 
     // 4. Read & Verify SHA-256 Checksum
@@ -328,11 +371,12 @@ bool NeuralEvaluator::loadModel(std::string_view modelPath, bool allowFallback) 
     }
 
     metadata_.name = "RookSac-NativeCNN";
-    metadata_.version = "2.0.0";
+    metadata_.version = hasValueNet ? "3.0.0" : "2.0.0";
     metadata_.schemaVersion = "18x8x8-v1";
     metadata_.numBlocks = numBlocks;
     metadata_.channels = channels;
     metadata_.numActions = numActions;
+    metadata_.valueHidden = valueHidden;
     metadata_.sourcePath = std::string(modelPath);
     metadata_.jsonMetadata = std::move(jsonMeta);
     metadata_.isLoaded = true;
@@ -341,76 +385,112 @@ bool NeuralEvaluator::loadModel(std::string_view modelPath, bool allowFallback) 
     return true;
 }
 
-std::pair<float, std::vector<float>> NeuralEvaluator::forwardPass(const FeatureTensor& input) const {
-    return forwardImpl(input, /*computePolicy=*/true);
-}
-
-std::pair<float, std::vector<float>> NeuralEvaluator::forwardImpl(const FeatureTensor& input,
-                                                                  bool computePolicy) const {
-    if (!metadata_.isLoaded) {
-        return {0.0f, std::vector<float>(kActionVocabSize, 0.0f)};
-    }
-
-    const std::size_t C = metadata_.channels;
-    std::vector<float> buf1(C * 64);
-    std::vector<float> buf2(C * 64);
-    std::vector<float> residual(C * 64);
-
-    // Initial conv
-    conv2d(input.data(), kInputChannels, 8, 8, convInW_.data(), convInB_.data(), C, 3, buf1.data(), /*applyRelu=*/true);
-
-    // Residual blocks
-    for (std::size_t b = 0; b < metadata_.numBlocks; ++b) {
-        std::memcpy(residual.data(), buf1.data(), C * 64 * sizeof(float));
-
-        // Conv 1
-        conv2d(buf1.data(), C, 8, 8, blocks_[b].w1.data(), blocks_[b].b1.data(), C, 3, buf2.data(), /*applyRelu=*/true);
-        // Conv 2 (no relu before residual addition)
-        conv2d(buf2.data(), C, 8, 8, blocks_[b].w2.data(), blocks_[b].b2.data(), C, 3, buf1.data(), /*applyRelu=*/false);
-
-        // Add residual and relu
-        for (std::size_t i = 0; i < C * 64; ++i) {
-            const float val = buf1[i] + residual[i];
-            buf1[i] = (val > 0.0f) ? val : 0.0f;
+std::vector<float> NeuralEvaluator::runTower(const FeatureTensor& input) const {
+    const std::size_t size = metadata_.channels * kBoardSquares;
+    std::vector<float> planes(kInputTensorSize);
+    for (std::size_t c = 0; c < kInputChannels; ++c) {
+        for (std::size_t sq = 0; sq < kBoardSquares; ++sq) {
+            planes[sq * kInputChannels + c] = input[c * kBoardSquares + sq];
         }
     }
-
-    // Policy head: conv 1x1 (16 channels) -> dense numActions. Skipped for value-only
-    // leaf evaluation, where the 4240-wide dense layer would dominate the cost.
-    std::vector<float> policyLogits;
-    if (computePolicy) {
-        std::vector<float> pConvOut(16 * 64);
-        conv2d(buf1.data(), C, 8, 8, policyConvW_.data(), policyConvB_.data(), 16, 1, pConvOut.data(), /*applyRelu=*/true);
-        policyLogits.resize(kActionVocabSize);
-        dense(pConvOut.data(), 16 * 64, policyFcW_.data(), policyFcB_.data(), kActionVocabSize, policyLogits.data(), /*applyRelu=*/false);
+    std::vector<float> tower(size);
+    std::vector<float> first(size);
+    std::vector<float> second(size);
+    convolve(convIn_, planes.data(), tower.data(), /*applyRelu=*/true);
+    for (const NativeResBlock& block : blocks_) {
+        convolve(block.first, tower.data(), first.data(), /*applyRelu=*/true);
+        convolve(block.second, first.data(), second.data(), /*applyRelu=*/false);
+        for (std::size_t i = 0; i < size; ++i) {
+            tower[i] = std::max(tower[i] + second[i], 0.0f);
+        }
     }
-
-    // Value head: conv 1x1 (4 channels) -> dense 64 -> dense 1 -> tanh
-    std::vector<float> vConvOut(4 * 64);
-    conv2d(buf1.data(), C, 8, 8, valueConvW_.data(), valueConvB_.data(), 4, 1, vConvOut.data(), /*applyRelu=*/true);
-
-    std::vector<float> vFc1Out(64);
-    dense(vConvOut.data(), 4 * 64, valueFc1W_.data(), valueFc1B_.data(), 64, vFc1Out.data(), /*applyRelu=*/true);
-
-    float rawValue = 0.0f;
-    dense(vFc1Out.data(), 64, valueFc2W_.data(), valueFc2B_.data(), 1, &rawValue, /*applyRelu=*/false);
-    const float whiteValue = std::tanh(rawValue);
-
-    return {whiteValue, policyLogits};
+    return tower;
 }
 
-std::pair<std::int32_t, std::vector<float>> NeuralEvaluator::evaluate(const Position& position) const {
-    if (!metadata_.isLoaded) {
-        return {eval::evaluateSideToMove(position), std::vector<float>(kActionVocabSize, 0.0f)};
+std::vector<float> NeuralEvaluator::policyFeatures(const std::vector<float>& tower) const {
+    std::array<float, kPolicyFeatures> convOut;
+    convolve(policyConv_, tower.data(), convOut.data(), /*applyRelu=*/true);
+    std::vector<float> features(kPolicyFeatures);
+    flattenByChannel(convOut.data(), 16, features.data());
+    return features;
+}
+
+float NeuralEvaluator::policyLogit(const std::vector<float>& features, std::size_t action) const noexcept {
+    return policyFcB_[action] + dot(features.data(), policyFcW_.data() + action * kPolicyFeatures, kPolicyFeatures);
+}
+
+float NeuralEvaluator::cnnValueLogit(const std::vector<float>& tower) const {
+    std::array<float, kCnnValueFeatures> convOut;
+    std::array<float, kCnnValueFeatures> features;
+    convolve(valueConv_, tower.data(), convOut.data(), /*applyRelu=*/true);
+    flattenByChannel(convOut.data(), 4, features.data());
+    std::array<float, 64> hidden;
+    for (std::size_t i = 0; i < hidden.size(); ++i) {
+        hidden[i] = std::max(valueFc1B_[i] + dot(features.data(), valueFc1W_.data() + i * features.size(), features.size()), 0.0f);
     }
+    return valueFc2B_[0] + dot(hidden.data(), valueFc2W_.data(), hidden.size());
+}
 
+float NeuralEvaluator::valueNetLogit(const Position& position) const {
+    const std::size_t hidden = valueNet_.hidden;
+    std::vector<float>& own = ownAccumulator_;
+    std::vector<float>& enemy = enemyAccumulator_;
+    own = valueNet_.featureB;
+    enemy = valueNet_.featureB;
+
+    // Each side sees its own pieces first and the board from its own back rank.
+    const Color us = position.sideToMove();
+    const std::size_t ourFlip = (us == Color::White) ? 0U : 56U;
+    for (const Color color : {Color::White, Color::Black}) {
+        for (std::size_t type = 0; type < 6; ++type) {
+            for (const Square square : BitboardSquares(position.pieces(color, static_cast<PieceType>(type + 1)))) {
+                const std::size_t sq = squareIndex(square);
+                const std::size_t ownIndex = ((color == us ? 0U : 6U) + type) * 64U + (sq ^ ourFlip);
+                const std::size_t enemyIndex = ((color == us ? 6U : 0U) + type) * 64U + (sq ^ ourFlip ^ 56U);
+                const float* ownRow = valueNet_.featureW.data() + ownIndex * hidden;
+                const float* enemyRow = valueNet_.featureW.data() + enemyIndex * hidden;
+                for (std::size_t i = 0; i < hidden; ++i) {
+                    own[i] += ownRow[i];
+                    enemy[i] += enemyRow[i];
+                }
+            }
+        }
+    }
+    for (std::vector<float>* side : {&own, &enemy}) {
+        for (float& x : *side) {
+            x = std::clamp(x, 0.0f, 1.0f);
+            x *= x;
+        }
+    }
+    const std::size_t bucket = static_cast<std::size_t>(std::popcount(position.totalOccupancy()) - 1) / 4U;
+    const float* weights = valueNet_.outputW.data() + bucket * 2U * hidden;
+    return valueNet_.outputB[bucket] + dot(own.data(), weights, hidden) + dot(enemy.data(), weights + hidden, hidden);
+}
+
+std::pair<float, std::vector<float>> NeuralEvaluator::forwardPass(const FeatureTensor& input) const {
+    std::vector<float> logits(kActionVocabSize, 0.0f);
+    if (!metadata_.isLoaded) {
+        return {0.0f, logits};
+    }
+    const std::vector<float> tower = runTower(input);
+    const std::vector<float> features = policyFeatures(tower);
+    for (std::size_t action = 0; action < logits.size(); ++action) {
+        logits[action] = policyLogit(features, action);
+    }
+    return {std::tanh(cnnValueLogit(tower)), logits};
+}
+
+std::vector<float> NeuralEvaluator::movePolicy(const Position& position, const MoveList& moves) const {
+    std::vector<float> logits(moves.size(), 0.0f);
+    if (!metadata_.isLoaded) {
+        return logits;
+    }
     ++policyEvaluations_;
-    const FeatureTensor tensor = encodePosition(position);
-    const auto [vWhite, logits] = forwardPass(tensor);
-
-    const float vStm = (position.sideToMove() == Color::White) ? vWhite : -vWhite;
-    const std::int32_t scoreStm = valueToCentipawns(vStm);
-    return {scoreStm, logits};
+    const std::vector<float> features = policyFeatures(runTower(encodePosition(position)));
+    for (std::size_t i = 0; i < moves.size(); ++i) {
+        logits[i] = policyLogit(features, encodeMove(moves[i]));
+    }
+    return logits;
 }
 
 std::int32_t NeuralEvaluator::evaluateSideToMove(const Position& position) const {
@@ -418,40 +498,12 @@ std::int32_t NeuralEvaluator::evaluateSideToMove(const Position& position) const
         return eval::evaluateSideToMove(position);
     }
     ++valueEvaluations_;
-    const FeatureTensor tensor = encodePosition(position);
-    const float vWhite = forwardImpl(tensor, /*computePolicy=*/false).first;
-    const float vStm = (position.sideToMove() == Color::White) ? vWhite : -vWhite;
-    return valueToCentipawns(vStm);
-}
-
-void NeuralEvaluator::orderMovesByPolicy(const Position& position, MoveList& moves) const {
-    if (moves.size() <= 1) {
-        return;
+    if (hasValueNetwork()) {
+        return static_cast<std::int32_t>(std::lround(
+            std::clamp(valueNetLogit(position) * kCentipawnsPerLogit, -kMaxNeuralScore, kMaxNeuralScore)));
     }
-
-    const auto [score, logits] = evaluate(position);
-    (void)score;
-
-    struct ScoredLegalMove {
-        Move move;
-        float policyLogit = 0.0f;
-    };
-
-    std::vector<ScoredLegalMove> scored;
-    scored.reserve(moves.size());
-    for (std::size_t i = 0; i < moves.size(); ++i) {
-        const auto moveIdx = encodeMove(moves[i]);
-        const float logit = (moveIdx < logits.size()) ? logits[moveIdx] : 0.0f;
-        scored.push_back({moves[i], logit});
-    }
-
-    std::stable_sort(scored.begin(), scored.end(), [](const auto& a, const auto& b) noexcept {
-        return a.policyLogit > b.policyLogit;
-    });
-
-    for (std::size_t i = 0; i < moves.size(); ++i) {
-        moves[i] = scored[i].move;
-    }
+    const float whiteValue = std::tanh(cnnValueLogit(runTower(encodePosition(position))));
+    return valueToCentipawns(position.sideToMove() == Color::White ? whiteValue : -whiteValue);
 }
 
 NeuralEvaluator& getGlobalNeuralEvaluator() {

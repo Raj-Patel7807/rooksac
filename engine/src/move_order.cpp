@@ -4,10 +4,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <vector>
+#include <cstdlib>
 
 #include "rooksac/material.hpp"
-#include "rooksac/neural_evaluator.hpp"
 #include "rooksac/see.hpp"
 
 namespace rooksac {
@@ -107,7 +106,7 @@ void orderMoves(
     const KillerTable* killers,
     std::uint32_t ply,
     const HistoryTable* history,
-    const std::vector<float>* policyLogits) noexcept {
+    std::span<const float> movePolicy) noexcept {
     const std::size_t count = moves.size();
     if (count <= 1) {
         return;
@@ -118,17 +117,9 @@ void orderMoves(
         scoredMoves[i].move  = moves[i];
         std::int32_t baseScore = scoreMove(position, moves[i], pvMove, killers, ply, history);
 
-        // If policyLogits are available and this move is not the PV move (which remains top priority),
-        // add a policy bonus for fine-grained ranking among tactical categories.
-        // Captures/promotions (>= 20000) stay above quiet moves, but policy guides ordering within each tier.
-        if (policyLogits != nullptr && (!pvMove.has_value() || moves[i].encoded() != pvMove->encoded())) {
-            const auto actionIdx = neural::encodeMove(moves[i]);
-            if (actionIdx < policyLogits->size()) {
-                const float logit = (*policyLogits)[actionIdx];
-                // Scale logit (e.g. range [-10.0, 10.0]) into +/- 500 bonus
-                const auto scaledBonus = static_cast<std::int32_t>(std::clamp(logit * 50.0f, -500.0f, 500.0f));
-                baseScore += scaledBonus;
-            }
+        // A policy logit refines the ranking inside a tier; captures and promotions stay on top.
+        if (!movePolicy.empty() && (!pvMove.has_value() || moves[i].encoded() != pvMove->encoded())) {
+            baseScore += static_cast<std::int32_t>(std::clamp(movePolicy[i] * 50.0f, -500.0f, 500.0f));
         }
 
         scoredMoves[i].score = baseScore;
@@ -168,7 +159,7 @@ void updateHistory(
     HistoryTable& history,
     const Position& position,
     Move move,
-    std::uint32_t depth) noexcept {
+    std::int32_t bonus) noexcept {
     const Piece movedPiece = position.pieceAt(move.from());
     if (movedPiece == Piece::None) {
         return;
@@ -179,13 +170,9 @@ void updateHistory(
         return;
     }
 
-    // Gravity bonus: depth^2 so deeper cutoffs receive more weight
-    const std::int32_t bonus = static_cast<std::int32_t>(depth * depth);
+    // The correction term keeps entries within +/- kHistoryMax and lets old results fade.
     auto& entry = history[static_cast<std::size_t>(pieceIdx)][static_cast<std::size_t>(sqIdx)];
-    entry += bonus;
-    if (entry > kHistoryMax) {
-        entry = kHistoryMax;
-    }
+    entry += bonus - entry * std::abs(bonus) / kHistoryMax;
 }
 
 void clearHistory(HistoryTable& history) noexcept {

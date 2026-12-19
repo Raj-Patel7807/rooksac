@@ -3,7 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
-#include <vector>
+#include <span>
 
 #include "rooksac/move.hpp"
 #include "rooksac/move_list.hpp"
@@ -67,7 +67,7 @@ inline constexpr std::int32_t kHistoryMax = 8'000;
 /// \brief Sorts legal moves in-place according to staged priority scores.
 /// Preserves the relative order of equally scored moves (stable sorting)
 /// to maintain strict determinism across test runs.
-/// If policyLogits is non-null, quiet moves incorporate normalized policy logits into their ranking.
+/// \p movePolicy holds one policy logit per move in \p moves, or is empty when the policy is off.
 void orderMoves(
     const Position& position,
     MoveList& moves,
@@ -75,15 +75,16 @@ void orderMoves(
     const KillerTable* killers = nullptr,
     std::uint32_t ply = 0,
     const HistoryTable* history = nullptr,
-    const std::vector<float>* policyLogits = nullptr) noexcept;
+    std::span<const float> movePolicy = {}) noexcept;
 
 /// \brief Records a quiet move that caused a beta cutoff in the killer table.
 /// Shifts existing killers down, inserting the new move in slot 0.
 void storeKillerMove(KillerTable& killers, std::uint32_t ply, Move move) noexcept;
 
 /// \brief Updates the history table for a quiet move that caused a beta cutoff.
-/// Uses depth^2 gravity: score += depth*depth, clamped to kHistoryMax.
-void updateHistory(HistoryTable& history, const Position& position, Move move, std::uint32_t depth) noexcept;
+/// \p bonus is positive for a move that caused a cutoff and negative for one tried in vain.
+/// Entries stay within +/- kHistoryMax.
+void updateHistory(HistoryTable& history, const Position& position, Move move, std::int32_t bonus) noexcept;
 
 /// \brief Zero-initialises a history table.
 void clearHistory(HistoryTable& history) noexcept;

@@ -1,5 +1,6 @@
 // Runs the native network on FEN positions read from stdin, one per line, and prints one JSON
-// object per position with the raw value (White's perspective, -1..1) and all policy logits.
+// object per position with the CNN value (White's perspective, -1..1), all policy logits and, for
+// models with a value network, its raw side-to-move output.
 // Used by the training pipeline to check exported models against the PyTorch reference.
 
 #include <iomanip>
@@ -40,7 +41,11 @@ int main(int argc, char* argv[]) {
         for (std::size_t i = 0; i < logits.size(); ++i) {
             std::cout << (i == 0 ? "" : ",") << logits[i];
         }
-        std::cout << "]}\n";
+        std::cout << ']';
+        if (evaluator.hasValueNetwork()) {
+            std::cout << ",\"value_logit\":" << evaluator.valueNetLogit(*position);
+        }
+        std::cout << "}\n";
     }
     return 0;
 }
