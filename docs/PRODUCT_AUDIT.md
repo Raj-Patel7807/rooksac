@@ -78,7 +78,7 @@ Severity: **Critical** breaks core use or security; **High** a documented capabi
 ## Design limitations (documented, not changed)
 
 - **Neural strength.** The first trained model (4 × 32, one epoch on about 0.65M positions) lost a 20-game Hybrid-vs-Classical match (+0 =15 −5, Elo −89, 95% CI [−164, −21]). The three-epoch model did no better (+0 =11 −9, 27.5%, Elo −168, 95% CI [−280, −82]). Classical stays the default; the UI labels Neural and Hybrid as experimental.
-- **Neural speed.** Native inference runs about 1k nodes/s against about 850k for Classical (roughly 1000×), so Neural and Hybrid reach much lower depths in the same time (2–3 plies against about 10 at 2 s per move; see [ML.md](ML.md#engine-speed-by-mode)).
+- **Neural speed** (resolved in the [second audit](#second-audit-2026-12-19), B2). Native inference runs about 1k nodes/s against about 850k for Classical (roughly 1000×), so Neural and Hybrid reach much lower depths in the same time (2–3 plies against about 10 at 2 s per move; see [ML.md](ML.md#measured-speed-and-strength-2026-12-19-pilot-network)).
 - **Policy ordering is expensive.** With `UsePolicy` on, Classical search drops from about 850k to about 49k nodes/s and from depth 10.4 to 5.8 at 2 s per move, because every interior node at depth ≥ 3 runs a forward pass. Better ordering does not make up for that at these depths.
 - **Duplicate forward passes with policy ordering.** With `UsePolicy`, each interior node at depth ≥ 3 runs a full forward pass for its policy logits, and leaf evaluation runs another for the value. Sharing them needs a value cache and is left for later.
 - **No accounts or server-side storage.** Settings and saved games live in the browser's `localStorage`.
@@ -114,3 +114,23 @@ Severity: **Critical** breaks core use or security; **High** a documented capabi
 | R2 | Low | Documented | resume is for interrupted runs (see above) |
 | R3 | Low | Fixed | backend settings-validation test; 9735a71 |
 | R4 | Low | Fixed | published on 127.0.0.1; 916b39b |
+
+## Second audit (2026-12-19)
+
+A full pass over the engine, the ML pipeline, the backend, the interface and the deployment files. Everything below is fixed unless it says otherwise.
+
+| ID | Severity | Finding | Fix |
+| --- | --- | --- | --- |
+| B1 | High | The PeSTO piece-square tables were read upside down, so pieces were rewarded for the wrong end of the board | Tables read a8-first; a test checks advanced pawns and a castled king. +296 Elo ([ENGINE.md](ENGINE.md#strength-measurement)) |
+| B2 | High | Neural modes searched about 1,000 times fewer positions than Classical, and the value head learned from final results only | A separate value network trained on Stockfish evaluations and updated incrementally ([ML.md](ML.md#the-value-network)) |
+| B3 | Medium | King and pawn endings were misjudged once B1 was fixed | Exact win/draw table for king and pawn against king |
+| B4 | Medium | Slider attacks stepped square by square and every move was tested by making it | Ray tables and pin-aware legality: the same tree 3.2 times faster |
+| B5 | Medium | "Live" analysis showed nothing until the whole search had finished | Progress events after every depth |
+| B6 | Medium | On phones each move scrolled the page from the board to the move list | Only the list scrolls; covered by an end-to-end test |
+| B7 | Low | `go infinite` sent `bestmove` on its own when the search ended early | Held back until `stop` |
+| B8 | Low | `train.py` logged a "calibration error" that was only the gap between RMSE and MAE, and a resumed run forgot its early-stopping count | Metric removed (the real one is in `evaluate.py`); count restored from `best.pt` |
+| B9 | Low | `make match` failed with an import error | Runs the tool as a module |
+| B10 | Low | Compose hard-coded workers, timeout, rate limit and origins; nginx rejected PGNs between 1 and 2 MB with its own error page | Read from the environment with the old values as defaults; body limit raised to 3 MB |
+| B11 | Low | An unused `MAX_ANALYSIS_DEPTH` setting suggested a limit that nothing read | Removed; the request schema enforces 1–32 |
+| B12 | Low | CI never built the frontend image; Vite 8.3 had a critical advisory for its development server | Image build added; Vite updated |
+| B13 | High | The new network code did not compile with the Docker image's GCC 12 (a loop bound it could not prove safe, with warnings as errors) | Bound rewritten; both images built and the full stack checked with and without a model |

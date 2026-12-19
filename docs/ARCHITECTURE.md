@@ -27,10 +27,10 @@ The engine is a single executable that speaks UCI. Board, move generation, searc
 
 The neural evaluator (`neural_evaluator.cpp`):
 - loads a `.rks` file ([MODEL_FORMAT.md](MODEL_FORMAT.md)) and checks its SHA-256 trailer
-- encodes positions into the same 18×8×8 planes as the Python code
-- runs the residual CNN forward pass in plain C++
+- scores leaf positions with the small **value network**, updating only the pieces that changed since the last position
+- runs the residual **policy CNN** on 18×8×8 planes, the same encoding as the Python code, when `UsePolicy` is on
 
-Leaf evaluation uses only the value head. The policy head can reorder legal moves (`UsePolicy`), so it can never produce a move itself. Without a valid model the engine keeps playing on classical evaluation and says so on every search.
+The policy can only reorder legal moves, so it can never produce a move itself. Model files from format version 2 have no value network; their CNN value head is used instead. Without a valid model the engine keeps playing on classical evaluation and says so on every search.
 
 ## ML pipeline
 
@@ -40,6 +40,7 @@ Leaf evaluation uses only the value head. The policy head can reorder legal move
 flowchart LR
   A[.pgn / .pgn.zst] --> B[extract: stream, filter, split by game] --> C[train: PyTorch, CPU or CUDA]
   C --> D[evaluate on held-out test split] --> E[export .rks] --> F[verify: C++ probe vs PyTorch]
+  A --> V[value_data: positions with Stockfish scores] --> W[value_train] --> E
 ```
 
 | Module | Job |
@@ -48,6 +49,7 @@ flowchart LR
 | `research/nn/features.py` | 18-plane encoding and the 4,240-move action vocabulary |
 | `research/nn/dataset.py`, `train.py` | Streaming shard dataset and the training loop (seeded, checkpointed, resumable) |
 | `research/nn/evaluate.py` | Policy accuracy, value error and calibration on the test split |
+| `research/nn/value_data.py`, `value_net.py` | Evaluated positions from `[%eval]` comments, and the value network with its training loop |
 | `tools/export_model.py` | Folds batch norm into the convolutions and writes `.rks` |
 | `research/nn/native_parity.py` | Runs `rooksac_nn_probe` and compares its outputs with PyTorch |
 

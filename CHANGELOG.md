@@ -8,6 +8,23 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Second audit and redesign (2026-12-19)
+
+- **Engine:** piece-square tables were upside down; corrected (+296 Elo against the previous build).
+  Exact king-and-pawn endings, table-driven slider attacks, pin-aware legality, AVX2 build, static
+  pruning and logarithmic reductions (+165 Elo). `go infinite` waits for `stop`.
+- **ML:** a small value network trained on Stockfish-evaluated Lichess positions replaces the CNN
+  for leaf scores. A pilot network is about level with Classical; the full run is still to come. `.rks` format version 3 (version 2 still loads). New pipeline stages
+  `value_data` and `value_train`.
+- **Analysis:** results stream after every finished depth.
+- **Frontend:** every page redesigned around a scoresheet identity with a new logo, typeface and
+  dark and light palettes. Home replays Kasparov v Topalov 1999. Seven lessons. Delete asks for
+  confirmation. Phones keep the board in place while moves are played.
+- **Deployment:** Compose limits come from the environment; nginx accepts PGNs up to the backend's
+  limit; CI builds both images.
+
+### First product upgrade
+
 Product upgrade (merged in #3). The findings that drove it are in
 [docs/PRODUCT_AUDIT.md](docs/PRODUCT_AUDIT.md).
 

@@ -57,7 +57,7 @@ The significant technical decisions, newest last. Add an entry when a change alt
 - **Alternatives:** ONNX Runtime (a 15–30 MB dependency, hard to build with MinGW).
 - **Consequences:**
   - Each layer type is implemented by hand.
-  - Inference is slow: about 1000× fewer nodes per second than classical.
+  - Inference is slow: about 1000× fewer nodes per second than classical. Decision 15 addresses this.
   - The value head is used for leaf evaluation; the policy head only reorders legal moves, so it can never produce an illegal move.
   - Without a valid model the engine falls back to classical and says so on every search.
 
@@ -133,3 +133,26 @@ The significant technical decisions, newest last. Add an entry when a change alt
 - **Decision:** Three piece sets: the Staunton set bundled with react-chessboard (MIT), an original geometric set drawn for this project, and Unicode chess glyphs rendered with the user's system fonts.
 - **Reason:** Many popular online piece sets have unclear or restrictive licences.
 - **Consequences:** The glyph set's look depends on the operating system's fonts.
+
+## 15. A separate, incrementally updated value network
+
+- **Decision:** The engine's neural score comes from a small two-perspective network (768 piece-square inputs, 256 units per side, 8 output rows chosen by piece count), trained on Stockfish evaluations that Lichess publishes inside its game archives. The convolutional network is kept for move prediction only. Both live in one `.rks` file (format version 3); version 2 files still load.
+- **Reason:** Running a convolutional network at every leaf searched about 1,000 times fewer positions than the hand-written evaluation, and its value head, trained on final results only, barely beat a constant. Cheaper inference and better labels fix both causes.
+- **Alternatives:** Tuning the CNN's inference (still far too slow); ONNX Runtime or a GPU (adds a dependency and does not suit one position at a time); integer quantisation as in NNUE (faster still, but harder to follow and to verify against PyTorch).
+- **Consequences:**
+  - First-layer sums are kept for the last position evaluated and only the pieces that differ are updated. No hooks in make/unmake are needed.
+  - Weights are rounded to a 2^-16 grid on load, which makes float additions exact, so a score never depends on what was searched before.
+  - Training labels come from Stockfish's judgement. This is disclosed wherever results are shown.
+
+## 16. Streaming analysis results
+
+- **Decision:** The analysis WebSocket sends a `progress` event after every finished depth, then the final `result`.
+- **Reason:** The engine already printed each depth, but the server kept it until the end, so a deep analysis showed nothing for many seconds.
+- **Consequences:** Protocol version 1 is unchanged for clients that ignore unknown events. REST still returns one final result.
+
+## 17. One typeface, one accent, and a marker
+
+- **Decision:** The interface uses Archivo in two widths, a blue-ink palette in both themes, and a yellow marker for the current move. Dialogs, option groups and buttons come from four small components in `components/ui/`.
+- **Reason:** The site should look like one product made for chess. The current move marked on a ruled scoresheet is the idea everything else follows.
+- **Alternatives:** A component library (more code and a generic look).
+- **Consequences:** One new dependency, the self-hosted font package (OFL-1.1).

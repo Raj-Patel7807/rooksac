@@ -1,10 +1,15 @@
 # Machine learning
 
-RookSac can evaluate positions with a neural network as well as with its hand-written evaluation. The network is trained in PyTorch (`research/nn/`) on real Lichess games, exported to a `.rks` file, and run by plain C++ code inside the engine (`engine/src/neural_evaluator.cpp`). Python is never used while the engine plays.
+RookSac can evaluate positions with a neural network as well as with its hand-written evaluation. It uses two networks, trained in PyTorch (`research/nn/`) on public Lichess games and run by plain C++ code inside the engine (`engine/src/neural_evaluator.cpp`):
 
-This page explains what the network sees, how it is built and trained, what results it got, and how to use it.
+| Network | Question it answers | Trained on | Used by |
+| --- | --- | --- | --- |
+| **Value network** (`value_net.py`) | Who is ahead, and by how much? | Stockfish evaluations that Lichess publishes in its archives | `EvalMode` `Neural` and `Hybrid` |
+| **Policy network** (`model.py`) | Which move would a strong player choose? | Moves played by 1800+ players | `UsePolicy` move ordering |
 
-## 1. What the network sees
+Both are exported into one `.rks` file. Python is never used while the engine plays. This page explains what the networks see, how they are built and trained, what results they got, and how to use them.
+
+## 1. What the policy network sees
 
 Both Python (`research/nn/features.py`) and C++ (`rooksac::neural::encodePosition`) turn a position into the same input: **18 planes of 8×8 numbers** (1,152 floats, stored plane by plane, then rank by rank, then file by file).
 
@@ -28,7 +33,9 @@ The policy output has **4,240 entries**, one per possible move (vocabulary versi
 
 Both encoders reject anything that cannot be a real move: squares like `e9`, promotion pieces other than q, r, b or n, underpromotions from the wrong rank, and out-of-range indices.
 
-## 3. The network and its training target
+## 3. The networks and their training targets
+
+### The policy network
 
 `PolicyValueNet` (`research/nn/model.py`) is a small residual network:
 
@@ -38,7 +45,25 @@ Both encoders reject anything that cannot be a real move: squares like `e9`, pro
 
 **Training target:** for each position, the move the human actually played (policy) and the final result of the game from White's point of view (value: +1 White won, 0 draw, −1 Black won). The loss is the policy cross-entropy plus `value_weight` × the value's mean squared error (`value_weight = 1.0`).
 
-**From value to centipawns:** the engine searches in centipawns, so it converts the value from the side to move's point of view with `cp = 400 × log10((1 + v) / (1 − v))`. For example, v = 0.5 becomes about +191 cp, and v = −0.5 becomes about −191 cp.
+This network also has a value head, from before the value network existed. The engine uses it only for format version 2 files, which have no value network.
+
+### The value network
+
+A search needs hundreds of thousands of evaluations per second, which a convolutional network cannot give. The value network (`research/nn/value_net.py`) is the idea behind NNUE in its simplest form:
+
+- **Input:** 768 yes/no features, one for each (own or enemy piece, piece type, square). A position has at most 32 of them switched on.
+- **Two views:** each side sees the board from its own point of view. For Black the colours are swapped and the ranks flipped, so one weight matrix serves both sides and the evaluation is exactly symmetric.
+- **First layer:** 256 numbers per side, the sum of the weight rows of the pieces on the board. The result is clipped to 0–1 and squared.
+- **Output:** the two sides, side to move first, go through one of 8 output rows chosen by how many pieces are left. The result is a logit; `tanh(logit)` is the expected score.
+- **Size:** 200,968 weights, against 4.4 million in the policy network.
+
+**Why it is fast:** one move changes two to four of the 768 inputs. The engine keeps the first-layer sums of the last position it evaluated and adds or removes only the rows of the pieces that differ. Weights are rounded to multiples of 2^-16 on load, which makes those float additions exact, so the score never depends on the order of evaluation.
+
+**Training target:** about 13% of the 2014 games carry a Stockfish score after each move (`[%eval 0.35]`). Each quiet position (not in check, and the move played is not a capture or promotion) becomes one example with target `0.8 × tanh(evaluation) + 0.2 × game result`. The network therefore learns to imitate Stockfish's judgement; it contains none of its code or weights.
+
+### From value to centipawns
+
+ the engine searches in centipawns, so it converts the value from the side to move's point of view with `cp = 400 × log10((1 + v) / (1 − v))`. For example, v = 0.5 becomes about +191 cp, and v = −0.5 becomes about −191 cp.
 
 ## 4. Training pipeline (one command)
 
@@ -62,7 +87,9 @@ Download monthly files from [database.lichess.org](https://database.lichess.org/
 | `extract` | Streams games, filters by header, replays moves, samples positions, splits by game, writes shards | `data/` (shards, `dataset_manifest.json`, `data_quality_report.json`, per-split game id lists) |
 | `train` | Trains `PolicyValueNet` from streamed shards with early stopping on validation loss | `train/` (`last.pt`, `best.pt`, `training_metrics.csv`, `training_summary.json`) |
 | `evaluate` | Scores `best.pt` on the held-out test split | `evaluation.json` |
-| `export` | Writes the `.rks` model with config, dataset/input hashes and test metrics in its metadata | `model/rooksac_policy_value.rks` |
+| `value_data` | Streams the archives again and keeps quiet positions that have a Stockfish evaluation, split by game | `value/data/*.npy` (69 bytes per position) |
+| `value_train` | Trains the value network and scores the best epoch on its own test split | `value/best.pt` |
+| `export` | Writes both networks to the `.rks` model with config, dataset/input hashes and test metrics in its metadata | `model/rooksac_policy_value.rks` |
 | `verify` | Runs the exported model through the C++ engine (`rooksac_nn_probe`) and compares with PyTorch | `parity.json` |
 | `report` | Summary for people and a machine-readable record of the run | `report.md`, `run_manifest.json` |
 
@@ -86,10 +113,10 @@ Computed on the test split (at most `evaluate.max_positions` positions): policy 
 
 ### Hardware, storage and runtime
 
-- CPU-only works and is the default target; CUDA is used when `device = "auto"` finds it (mixed precision on CUDA only). `--device cuda` fails clearly when CUDA is unavailable.
+- CPU-only works and is the default target. The value network always trains on the CPU. For the policy network, CUDA is used when `device = "auto"` finds it (mixed precision on CUDA only). `--device cuda` fails clearly when CUDA is unavailable.
 - Measured on a 12-thread laptop CPU without CUDA: about 750 training positions/s for the default 4-block, 32-channel network and about 350/s for 4 × 64. Parsing runs in `data.workers` processes.
 - Storage: one 2014 monthly archive is 110–260 MB compressed. Extracted shards take roughly 25–30 bytes per position compressed. The default model file is about 18 MB, most of it the 4,240-way policy layer.
-- The default `research/configs/lichess.toml` (40,000 games, about 0.8M positions, 3 epochs) is sized to finish in about an hour on such a laptop. Do not point it at a whole year of data without raising the game cap deliberately and checking the time per epoch first.
+- The default `research/configs/lichess.toml` (40,000 games, about 0.8M positions, 3 epochs) is sized to finish in about an hour on such a laptop. The game cap applies only to the policy network; the value network reads every archive listed.
 
 ### Troubleshooting
 
@@ -138,7 +165,7 @@ Each epoch took about 10 minutes on the CPU. Validation loss fell from 3.93 to 3
 | Calibration error | 0.030 | 0.065 |
 | Legal top-1: opening / middlegame / endgame | 39.0% / 22.5% / 22.1% | 44.0% / 27.7% / 26.6% |
 
-Native parity passed (value 6.6e-7, logits 5.0e-5). The policy improved clearly; the value head barely moved, which is the part the engine relies on in Neural and Hybrid modes. More data, not more epochs, is the likely next step.
+Native parity passed (value 6.6e-7, logits 5.0e-5). The policy improved clearly; the value head barely moved, which is the part the engine relies on in Neural and Hybrid modes. The value network above replaced it.
 
 The lower-level tools are still available: `python -m tools.pgn_extract`, `python -m research.nn.train`, `python -m tools.export_model`.
 
@@ -155,6 +182,17 @@ position startpos
 go depth 10
 ```
 
+### Pilot value network (2026-12-19)
+
+A short run to check the design before spending hours on it: one epoch, 256 units per side, on 7.04 million positions from the January–April 2014 archives. It was trained outside the pipeline with the same code.
+
+| Validation metric | Pilot | Always answering "equal" |
+| --- | ---: | ---: |
+| Mean squared error against the Stockfish evaluation, on the −1 to 1 `tanh` scale | 0.068 | 0.359 |
+| Median error | 36 centipawns | |
+
+**Full run: prepared, not done.** All twelve 2014 archives have been read: 11,595,431 games, of which 1,519,877 were used, giving 63,895,971 training, 1,332,694 validation and 1,330,208 test positions (4.3 GB). Training itself runs at about 160,000 positions per second on the laptop CPU. `value_train` keeps the best epoch but cannot resume an interrupted run.
+
 ## 5. Using a model in the engine
 
 The engine never needs a model: `Classical` is the default and works on every build, including Docker images without a model file.
@@ -163,10 +201,10 @@ The engine never needs a model: `Classical` is the default and works on every bu
 | `EvalMode` | Leaf evaluation | Without a loaded model |
 |---|---|---|
 | `Classical` | Hand-written tapered evaluation | Not applicable |
-| `Neural` | Value head, converted to centipawns with `cp = -400 * log10((1 - v) / (1 + v))` from the side to move's view | Load errors are reported at `setoption` and `isready`; every `go` prints `info string error: EvalMode Neural has no loaded model; searching with Classical evaluation` |
+| `Neural` | The value network, in centipawns from the side to move's view | Load errors are reported at `setoption` and `isready`; every `go` prints `info string error: EvalMode Neural has no loaded model; searching with Classical evaluation` |
 | `Hybrid` | `(1 - w) * classical + w * neural`, with `w = NeuralWeight / 100` | `isready` reports `model fallback active`; every `go` prints the same error line as `Neural` |
 
-`UsePolicy true` reorders moves by the policy head at the root on every iteration and at interior nodes with depth ≥ 3, and only when a model is loaded. It sorts the existing legal move list, so the policy cannot introduce an illegal move. It works in every mode, including Classical.
+`UsePolicy true` reorders moves by the policy head at the root on every iteration and at interior nodes with depth ≥ 5, and only when a model is loaded. It sorts the existing legal move list, so the policy cannot introduce an illegal move. It works in every mode, including Classical.
 
 Before every `bestmove` the engine prints what it actually used, for example `info string evalstats mode Hybrid value_evals 1123 policy_evals 0`. The mode is `Classical` whenever no model is loaded, and `Hybrid` with `NeuralWeight 0` runs no network at all. A failed load prints `info string model error: <reason>` on stdout (the file path stays on stderr). The backend passes all of this through, so the web app shows the mode used and the number of network evaluations for every search.
 
@@ -184,7 +222,7 @@ There is no command-line flag. Set `ModelPath` before `EvalMode` so that the mod
 
 ### Validation on load
 The loader rejects a file that fails any of these checks:
-- magic `ROOKSAC2` and format version 2
+- magic `ROOKSAC2` and format version 2 or 3
 - 18 input planes and a 4240-action vocabulary
 - block and channel counts within bounds
 - payload and total file size match the header
@@ -193,38 +231,43 @@ The loader rejects a file that fails any of these checks:
 
 Any load attempt first unloads the current model, so a failed reload leaves no model loaded rather than stale weights. The model is loaded once and shared by the search.
 
-### Measured cost and strength of the first model (Windows, MinGW `-O3`, one thread, 3 s per position)
-| Mode | Start position | Middlegame (Queen's Gambit) |
-|---|---|---|
-| Classical | depth 12, ~850k NPS | depth 10, ~710k NPS |
-| Neural (value-only forward pass) | depth 3, ~840 NPS | depth 2, ~770 NPS |
-| Hybrid | depth 4, ~1.1k NPS | depth 2, ~810 NPS |
+### Measured speed and strength (2026-12-19, pilot network)
 
-Leaf evaluation skips the 4240-wide policy layer. Before that change the neural modes measured about 500 and 410 NPS on these two positions.
+| Mode | Nodes per second |
+| --- | ---: |
+| Classical | 490,000–560,000 |
+| Neural | 385,000–395,000 |
+| Neural without the incremental update | about 243,000 |
+| Classical + policy ordering | about 164,000 |
 
-### Engine speed by mode
+Measured with other work running on the machine, so compare the rows with each other rather than with other pages.
 
-3-epoch model, same machine, one thread, 2 s per position, averaged over five positions (start, Italian, Kiwipete, a rook endgame and a closed middlegame); measured with no other load:
+`Neural` against `Classical`, 120 games from balanced openings at 5+0.05: +46 =22 −52, a 47.5% score, −17 Elo with a 95% interval of [−75, +39]. The two are too close to separate. `Hybrid` has not been matched with the new network.
 
-| Mode | Nodes/s | Average depth | Network calls per 2 s search |
-| --- | --- | --- | --- |
-| Classical | ~847k | 10.4 | 0 |
-| Classical + policy ordering | ~49k | 5.8 | ~440 policy |
-| Hybrid 50 | ~1.1k | 2.6 | ~1,100 value |
-| Neural | ~1.0k | 2.2 | ~1,200 value |
-| Neural + policy ordering | ~0.5k | 1.4 | value and policy |
+<details>
+<summary>Before the value network (2026-12-11): the CNN's value head at every leaf</summary>
 
-Policy ordering costs Classical search a factor of about 17 in speed and four plies of depth, which better ordering does not recover at these depths. Leave `UsePolicy` off unless you are experimenting.
+Same laptop, 3-epoch model, 2 s per position, averaged over five positions:
 
-Match (first model): `Hybrid` (`NeuralWeight 50`) against `Classical`, 20 games, 10 balanced opening pairs, 5+0.05: +0 =15 -5, a 37.5% score. The Elo estimate is -89 with a 95% CI of [-164, -21]. SPRT is inconclusive.
+| Mode | Nodes/s | Average depth |
+| --- | ---: | ---: |
+| Classical | ~847k | 10.4 |
+| Classical + policy ordering | ~49k | 5.8 |
+| Hybrid 50 | ~1.1k | 2.6 |
+| Neural | ~1.0k | 2.2 |
 
-Match (3-epoch model), same settings and openings: +0 =11 -9, a 27.5% score, Elo estimate -168 with a 95% CI of [-280, -82]; SPRT inconclusive. The better policy does not help Hybrid, which uses only the value head, and the value head barely improved. Twenty games cannot separate the two models from each other, but both are clearly weaker than Classical.
+| Hybrid 50 vs Classical, 20 games | W / D / L | Score | Elo [95% CI] |
+| --- | --- | ---: | --- |
+| 1-epoch model | 0 / 15 / 5 | 37.5% | −89 [−164, −21] |
+| 3-epoch model | 0 / 11 / 9 | 27.5% | −168 [−280, −82] |
 
-The direction is clear even from these small samples. Searching about 1000 times fewer nodes costs far more than this weak value head adds, so `Classical` remains the recommended mode. Making the neural modes competitive needs a much faster forward pass, for example an efficiently updatable network, and a stronger value head. Neither exists yet.
+A search a thousand times smaller cost far more than the value head added. These matches were also played with the piece-square tables upside down.
+
+</details>
 
 ### Troubleshooting
 - `info string error: ... has no loaded model`: the path is wrong or the file was rejected. The `info string model error:` line (and `NeuralEvaluator error:` on stderr, with the path) gives the reason.
 - `NeuralEvaluator error: Cannot access model file`: check the path, and pass it as written. Forward slashes work on Windows.
-- `Incompatible model format`: re-export with `python -m tools.export_model`. Only format version 2 with 18 planes and 4240 actions is accepted.
+- `Incompatible model format`: re-export with `python -m tools.export_model`. Format versions 2 and 3 with 18 planes and 4240 actions are accepted.
 - `SHA-256 checksum mismatch` or `File size mismatch`: the file is truncated or corrupted. Copy it again or re-export it.
 - To check that native inference matches PyTorch for a model, run `research/nn/native_parity.py`. The pipeline's verify stage runs it automatically.

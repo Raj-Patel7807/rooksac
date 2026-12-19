@@ -26,8 +26,8 @@ engine/
   | `InconsistentCastlingRights` | each right needs its king and rook on their original squares |
   | `InconsistentEnPassantSquare` | the target and the pawn's origin are empty, and a pawn stands in front of the target |
 
-- **Attacks:** precomputed `constexpr` tables for pawns, knights and kings. Bishops and rooks use ray stepping (not magic bitboards); a queen's attacks are the union of the two.
-- **Move generation:** pseudo-legal captures and quiet moves, then legal filtering by make–check–unmake. Castling checks the king's start, transit and destination squares for attacks. En passant is simulated in full to catch discovered checks along the rank.
+- **Attacks:** precomputed `constexpr` tables for pawns, knights and kings. Bishops and rooks use ray tables: the nearest blocker on each of the four rays is found with a bit scan and its own ray is removed. A queen's attacks are the union of the two.
+- **Move generation:** pseudo-legal captures and quiet moves, then legal filtering. Out of check, a move of an unpinned piece other than the king is legal without further work; king moves, pinned pieces, evasions and en passant are made, tested and unmade. Castling checks the king's start, transit and destination squares for attacks.
 - **Game state:** `evaluateGameState` detects checkmate, stalemate and the fifty-move rule. `eval::hasInsufficientMaterial` covers K v K, K+minor v K, and same-coloured bishops.
 - **Repetition:** the search scores a position that repeats one since the last irreversible move as a draw. It checks both its own path and the game history from UCI `position … moves`. It does not adjudicate threefold repetition at game level; the GUI or match runner does that.
 
@@ -55,15 +55,17 @@ Negamax alpha-beta (fail-soft) with iterative deepening, in `search.cpp`. Every 
 | Principal variation search | null window for non-PV moves, re-search on fail-high |
 | Quiescence | captures and promotions with stand-pat, evasions when in check, max depth 32 |
 | Transposition table | cutoffs from stored bounds, best move ordered first |
+| Reverse futility | at depth ≤ 6 outside PV nodes, a static score far enough above beta returns at once |
+| Futility, late move pruning | quiet moves near the leaves are skipped when the static score cannot reach alpha, or after enough of them failed |
 | Null-move pruning | R = 3, skipped in check, at PV nodes and without non-pawn material |
-| Late move reductions | quiet moves from the fourth onward at depth ≥ 3: reduce `1 + depth / 5`, re-search on fail-high |
+| Late move reductions | quiet moves from the fourth onward at depth ≥ 3: a logarithmic table of depth and move number, re-search on fail-high |
 | Check extension | +1 ply when in check (up to ply 64) |
-| Move ordering | PV/TT move, capture-promotions, promotions, MVV-LVA captures, SEE, two killers per ply, history |
+| Move ordering | PV/TT move, capture-promotions, promotions, MVV-LVA captures, SEE, two killers per ply, history (with a penalty for quiet moves that failed before a cutoff) |
 | Mate scores | `30000 - ply`, reported over UCI as `score mate N` |
 
 `searchMinimax` (no pruning) is kept next to `search` so tests can check that pruning does not change the result on quiet positions.
 
-**Stopping:** a `SearchStopToken` (atomic flag) is checked every 1024 nodes and between iterations. An aborted iteration is discarded, and the result of the last completed one is returned.
+**Stopping:** a `SearchStopToken` (atomic flag) is checked every 32 nodes and between iterations. If an aborted iteration had already finished its first root move, its best move so far is used; otherwise the last completed iteration's result is returned.
 
 ## Evaluation
 
@@ -84,7 +86,9 @@ Negamax alpha-beta (fail-soft) with iterative deepening, in `search.cpp`. Every 
 
 **Neural and hybrid** evaluation come from a `.rks` model; see [ML.md](ML.md#5-using-a-model-in-the-engine).
 
-There is no opening book, no tablebase, and no position-specific code.
+**King and pawn against king** uses an exact win/draw table (`kpk.cpp`) computed by retrograde analysis at first use. It holds 222,564 wins, twice the published 111,282 because it covers both board halves.
+
+There is no opening book, no external tablebase, and no position-specific code.
 
 ## Time management
 
@@ -107,7 +111,7 @@ At least 100 ms always stays on the clock, and no single move may use more than 
 | `uci`, `isready`, `ucinewgame` | `ucinewgame` clears the TT and the game history |
 | `position startpos\|fen <fen> [moves …]` | all-or-nothing: an invalid FEN or move leaves the previous position unchanged |
 | `go depth/movetime/wtime/btime/winc/binc/movestogo/nodes/infinite` | the search runs on a worker thread and prints `info depth … score … nodes … nps … time … pv` each iteration |
-| `stop`, `quit` | `quit` aborts an unfinished search |
+| `stop`, `quit` | after `go infinite`, `bestmove` is held back until `stop`; `quit` aborts an unfinished search |
 | `bench` | fixed 8-position benchmark; the report goes to stderr, and only `info nodes N nps N` goes to stdout |
 
 Options:
@@ -151,9 +155,9 @@ Stdout carries only protocol output; diagnostics go to stderr. Pondering is not 
   - that the mover's king is not in check
   - that the FEN round trip works
   - that unmake restores the FEN and hash exactly
-- The suite takes about 2 s in Release, about 5 min in Debug and about 10 min under ASan.
+- The suite takes about 2 s in Release and about 18 s under ASan.
 
-**Sanitizers:** `-DROOKSAC_ENABLE_SANITIZERS=ON` (or the `clang-asan-ubsan` preset) builds every test with ASan and UBSan. MinGW lacks the runtimes, so on Windows run them under WSL. The last run passed 15/15 with no reports (GCC 13.3, 2026-12-11).
+**Sanitizers:** `-DROOKSAC_ENABLE_SANITIZERS=ON` (or the `clang-asan-ubsan` preset) builds every test with ASan and UBSan. MinGW lacks the runtimes, so on Windows run them under WSL. The last run passed 15/15 with no reports (GCC 13.3, 2026-12-19).
 
 ## Benchmarks
 
@@ -171,21 +175,18 @@ The report includes nodes, time, NPS, best move and score. Compare node counts b
 | After pruning and SEE | 39,079 | [bench_depth4_after_pruning.json](benchmarks/bench_depth4_after_pruning.json) |
 | v1.0.0-rc.1 (with check extension) | 40,238 | UCI `bench` |
 
-Depth 8 on the development laptop (Intel Core i5-12450H, Windows 11, GCC 14.2 `-O3`, one thread, 2026-12-11):
+The node counts above come from builds before 2026-12-19 and are kept for history. The same benchmark now takes 15,630 nodes at depth 4.
 
-| Position | Nodes | Time | NPS | Best move |
-| --- | ---: | ---: | ---: | --- |
-| Startpos | 137,761 | 124 ms | 1,110,975 | g1f3 |
-| Kiwipete | 1,231,623 | 1,921 ms | 641,136 | e2a6 |
-| Tactical-Midgame | 177,218 | 246 ms | 720,398 | d1d3 |
-| Rook-Endgame | 46,790 | 39 ms | 1,199,743 | b4f4 |
-| Queen-Endgame | 162,091 | 67 ms | 2,419,268 | b2e5 |
-| Knight-Pawn | 1 | 1 ms | — | e7e6 |
-| Passed-Pawns | 4,652 | 2 ms | 2,326,000 | e3e2 |
-| Kingside-Attack | 653,877 | 815 ms | 802,303 | c3d5 |
-| **Total** | **2,414,013** | **3,215 ms** | **750,859** | |
+**Speed work, 2026-12-19** (Intel Core i5-12450H, Windows 11, GCC 14.2, one thread, five positions, other work running on the machine):
 
-The "Knight-Pawn" position (`8/4k3/8/5N2/8/8/4K3/8 b`) is king and knight against king, which the search recognises as a draw by insufficient material at the root, so it takes one node. Release NPS on this laptop ranges from about 470k to 1.1M depending on the position and the machine's load; the speed of each evaluation mode is in [ML.md](ML.md#engine-speed-by-mode).
+| Change | Nodes | Speed |
+| --- | ---: | ---: |
+| Before, depth 8 | 3,053,772 | 276 knps |
+| Table-driven slider attacks, pin-aware legality, AVX2 build; depth 8 | 3,053,772 (identical tree) | 891 knps |
+| Before static pruning and logarithmic reductions, depth 12 | 49.5 M | |
+| After | 4.5 M | |
+
+The build targets x86-64-v3 (AVX2, FMA, POPCNT; any PC processor since about 2013). Configure with `-DROOKSAC_ENABLE_AVX2=OFF` for older ones.
 
 ## Strength measurement
 
@@ -195,6 +196,16 @@ No Elo rating has been measured. Changes are compared against the previous build
 - Each opening is played with both colours, with fresh engine processes per pair.
 - Games end by mate, stalemate, insufficient material, the fifty-move rule, threefold repetition, or a 400-ply cap (counted as a draw).
 - Reports give W/D/L, Elo with a 95% interval, and Wald SPRT (elo0 = 0, elo1 = 5, α = β = 0.05). A result whose interval includes zero is reported as inconclusive.
+
+| Date | Candidate vs baseline | Games | W / D / L | Score | Elo [95% CI] |
+| :-- | :-- | --: | :-- | --: | :-- |
+| 2026-12-19 | corrected piece-square tables vs previous build | 120 | 97 / 9 / 14 | 84.6% | **+295.7** [+226.1, +392.8] |
+| 2026-12-19 | static pruning and logarithmic LMR vs the fast build before it | 120 | 71 / 31 / 18 | 72.1% | **+164.8** [+111.1, +227.0] |
+
+The first row fixed a real bug: the PeSTO tables are published with a8 first but were read with a1 first, so every piece was rewarded for the wrong end of the board (pawns for staying home, kings for walking out). It also explained the odd shallow moves this page used to list as a known issue, such as `1.e4 Nc6 2.Nf3 g5`; the engine now plays normal moves there at every depth.
+
+<details>
+<summary>Earlier matches, all played with the upside-down tables</summary>
 
 | Match | Candidate vs baseline | Games | W / D / L | Score | Elo [95% CI] |
 | :-- | :-- | --: | :-- | --: | :-- |
@@ -206,11 +217,11 @@ No Elo rating has been measured. Changes are compared against the previous build
 
 The kept changes are justified by their own tests; the matches only show that they did not cost measurable strength. Hybrid against Classical is in [ML.md](ML.md#5-using-a-model-in-the-engine).
 
+</details>
+
 The older `rooksac_match_harness` plays the built-in agents (random, greedy, negamax) against each other. A 20-game depth-2 negamax vs greedy smoke match won 20–0; this says nothing about rating.
 
 ## Known issues
 
-- **Low-depth misjudgement with a large odd/even swing:** after `1.e4 Nc6 2.Nf3`, a depth-4 search plays `2...g5`, although `3.Nxg5` simply wins a pawn. With White to move after `2...g5`, depths 1–3 prefer `3.Nc3`. After `3.Nxg5`, the scores for Black at depths 1–4 are +152, +12, +74 and −35. Deeper searches (depth 5 and up) choose normal moves. The cause has not been found yet: the evaluation looks colour-symmetric, so quiescence and the side-to-move conversion are the next things to check. It mostly affects the low app levels (depths 1–4).
-- **Odd/even score swing:** the start-position score alternates with depth (92 cp at depth 7, 0 at depth 8). A tempo bonus reduced the swing only slightly and lost M-005, so it was not kept.
 - **Single-threaded search:** no pondering, opening book or tablebases.
 - **No tuning loop:** `tuning.cpp` has the evaluation MSE, parameter JSON and an SPRT helper, but no optimiser loop; the default weights were not produced by tuning.

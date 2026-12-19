@@ -27,7 +27,7 @@ Correctness and honest measurement come before playing strength.
 | ML | One command from Lichess `.pgn.zst` archives to a verified `.rks` model; a smoke-test mode; resumable stages; CPU or CUDA |
 | Backend | Analysis over REST and WebSocket with the evaluation mode chosen per request; health endpoints that report model status and errors |
 | Web: Play | The engine (side, six depth levels, clocks, evaluation mode) or a two-player game on one device; premoves; draw offers; take back; start from a FEN or PGN |
-| Web: Board | Right-click arrows and square highlights (tap mode on touch screens), 7 board themes, 3 piece sets, animation speed, fullscreen |
+| Web: Board | Right-click arrows and square highlights (tap mode on touch screens), 8 board themes, 3 piece sets, animation speed, fullscreen |
 | Web: Analysis | Live evaluation bar, score, depth, nodes, speed, best line and best-move arrow; a whole-game evaluation graph; FEN and PGN import and export |
 | Web: other pages | Home, Learn (tactics exercises), Games (saved games in the browser), Settings (dark, light or system theme), About (live server status), a 404 page |
 | Ops | Docker images for the backend and frontend, health checks, a Compose file with an optional read-only model directory |
@@ -79,22 +79,21 @@ Correctness and honest measurement come before playing strength.
 
 - online play, accounts, ratings, matchmaking, or server-side game storage
 - pondering, an opening book, endgame tablebases, or multi-threaded search
-- an efficiently updatable network (NNUE) or a large network
+- integer-quantised or large networks
 - Kubernetes, microservices, or a database
 
 ## Known limitations
 
 - **Strength:** no Elo has been measured against other engines. The levels in the app are search depths, not ratings.
-- **The models:** two models have been trained (one and three epochs on 0.65 million positions). Both make the engine weaker than Classical in Hybrid matches (37.5% and 27.5% over 20 games). Classical is the default, and no model is shipped.
-- **Neural speed:** neural evaluation is about 1000× slower per position than classical, and policy ordering slows Classical search by about 17×.
+- **The models:** the value network has had only a short pilot run. With it, Neural is about level with Classical (47.5% over 120 games, inconclusive). Classical is the default, and no model is shipped.
+- **Neural speed:** Neural searches about two thirds to three quarters as many positions per second as Classical. Policy ordering slows Classical search by about 3×.
 - **Rate limit:** the backend rate limit is per process and held in memory.
-- **Lessons:** the Learn page has five fixed exercises, not a puzzle database.
+- **Lessons:** the Learn page has seven fixed exercises, not a puzzle database.
 - **Licence:** the backend and research tools depend on python-chess (GPL-3.0-or-later); see [PROVENANCE.md](PROVENANCE.md).
 - **Testing gaps:** browser end-to-end tests and sanitizers run locally, not in CI. Only Chromium is tested.
 
 ## Next steps
 
-- A faster neural evaluation, so that a model can compete with classical search at equal time.
-- Longer training on more data, judged by engine matches rather than loss alone.
+- The full value-network training run, judged by engine matches rather than loss alone.
 - Browser end-to-end and sanitizer runs in CI.
 - Larger matches to settle the inconclusive strength results.

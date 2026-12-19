@@ -49,7 +49,9 @@ ctest --test-dir build --output-on-failure
 
 **Warnings:** they are errors by default; pass `-DROOKSAC_WARNINGS_AS_ERRORS=OFF` to relax.
 
-**Sanitizers:** use `-DROOKSAC_ENABLE_SANITIZERS=ON` with GCC or Clang on Linux or WSL. Under ASan, perft takes about 10 min.
+**Sanitizers:** use `-DROOKSAC_ENABLE_SANITIZERS=ON` with GCC or Clang on Linux or WSL. The whole suite takes under a minute.
+
+**AVX2:** on x86-64 the build targets processors with AVX2 (x86-64-v3). Pass `-DROOKSAC_ENABLE_AVX2=OFF` for older ones; a binary built for AVX2 stops with an illegal-instruction error there.
 
 Executables in `build/`:
 
@@ -100,7 +102,7 @@ Pages have their own addresses (`/play`, `/analysis`, `/learn`, …); the dev se
 | Frontend | `npm run lint && npx tsc -b && npm test && npm run build` | in `app/frontend` |
 | End-to-end | `ENGINE_BINARY_PATH=$PWD/../../build/rooksac npm run e2e` | in `app/frontend`; starts the backend on :8765 and Vite on :3100; run `npx playwright install --only-shell chromium` once first |
 
-The end-to-end suite (9 tests) covers:
+The end-to-end suite (10 tests) covers:
 - an engine game on the real board, resigned and saved
 - a two-player checkmate using board and keyboard input
 - promotion
@@ -109,13 +111,13 @@ The end-to-end suite (9 tests) covers:
 - settings and the theme surviving a reload
 - Neural and Hybrid disabled when the server has no model
 - the offline banner (phone layout)
-- the board fitting a phone screen
+- the board fitting a phone screen, and staying in place while moves are played
 
 CI (`.github/workflows/ci.yml`) runs on Ubuntu:
 - the engine build, CTest and a UCI smoke test
 - the three Python suites
 - frontend lint, typecheck, tests and build
-- a backend Docker build
+- a build of both Docker images
 
 ## Training
 

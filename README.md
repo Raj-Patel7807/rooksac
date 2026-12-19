@@ -1,10 +1,10 @@
 <div align="center">
 
-# ♜ RookSac
+<img src="app/frontend/public/favicon.svg" width="72" alt="">
 
-**A chess engine built from scratch in C++20, with a neural network trained on real games and a full web app to play and analyse with it.**
+# RookSac
 
-*Every sacrifice has a purpose.*
+**A chess engine built from scratch in C++20, neural networks trained on real games, and a web app to play and analyse with them.**
 
 [![CI](https://github.com/Raj-Patel7807/rooksac/actions/workflows/ci.yml/badge.svg)](https://github.com/Raj-Patel7807/rooksac/actions/workflows/ci.yml)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)
@@ -13,7 +13,7 @@
 ![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 
-![RookSac analysis board with live engine lines and a whole-game evaluation graph](docs/images/analysis.png)
+![RookSac analysis board with the engine's evaluation, best line and best-move arrow](docs/images/analysis.png)
 
 </div>
 
@@ -22,7 +22,7 @@
 RookSac is a complete chess project in one repository. It has three parts:
 
 1. **A chess engine** written in C++20 with no libraries. It knows every rule of chess, searches hundreds of thousands of positions per second, and speaks the standard UCI protocol, so it works inside any chess program.
-2. **A machine-learning pipeline** in Python and PyTorch. It reads real games from the Lichess database, trains a neural network to predict good moves and who is winning, and exports it to a small binary file. The engine then runs that network in plain C++, with no Python involved.
+2. **A machine-learning pipeline** in Python and PyTorch. It reads real games from the Lichess database and trains two neural networks: one judges who is ahead, the other predicts good moves. Both are exported to one binary file, and the engine runs them in plain C++, with no Python involved.
 3. **A web app** with a FastAPI backend and a React frontend. You can play the engine, analyse positions with live engine lines, graph a whole game, practise tactics, and keep your games.
 
 It is a personal learning project. The goal is to understand every layer of a modern chess engine, build each one properly, test it hard, and **report the results honestly**, including the ones that are not good.
@@ -31,23 +31,27 @@ It is a personal learning project. The goal is to understand every layer of a mo
 
 | | |
 | --- | --- |
-| **Search speed** | about **850,000 positions per second** on one laptop core |
+| **Search speed** | about **890,000 positions per second** on one laptop core |
 | **Move generator** | matches the published counts on a **23-position perft suite**, up to depth 7 |
-| **Neural network** | 4.4 million parameters, trained on 0.65 million positions from 40,000 Lichess games |
-| **C++ vs PyTorch** | the engine's network output matches PyTorch to **within 0.000001** |
-| **Tests** | 15 C++ test suites, 81 Python tests, 55 frontend unit tests and 9 real-browser tests |
+| **Neural networks** | a 0.2-million-weight value network (pilot run) and a 4.4-million-weight policy network, trained on public Lichess games |
+| **C++ vs PyTorch** | the engine's network output is checked against PyTorch after every export |
+| **Tests** | 15 C++ test suites, 88 Python tests, 58 frontend unit tests and 10 real-browser tests |
 | **Code size** | about 25,000 lines of C++, Python and TypeScript, including tests |
 | **Deployment** | two Docker images that run as non-root users, with health checks |
 
 ## Screenshots
 
-| Play against the engine | Learn tactics (light theme) |
+| Home | Play |
 | --- | --- |
-| ![Playing the engine with arrows and highlights drawn on the board](docs/images/play.png) | ![Tactics exercises in the light theme with a wooden board](docs/images/learn-light.png) |
+| ![Home page with a replay of Kasparov v Topalov, 1999](docs/images/home.png) | ![A game against the engine, with the move list beside the board](docs/images/play.png) |
 
-| Home page |
-| --- |
-| ![RookSac home page](docs/images/home.png) |
+| Learn (light theme) | Games |
+| --- | --- |
+| ![Smothered mate exercise in the light theme](docs/images/learn-light.png) | ![Games saved in the browser](docs/images/games.png) |
+
+| Settings | On a phone |
+| --- | --- |
+| ![Board, piece and theme settings with a live preview](docs/images/settings.png) | <img src="docs/images/play-mobile.png" width="260" alt="A game against the engine on a phone"> |
 
 ## Features
 
@@ -55,21 +59,19 @@ It is a personal learning project. The goal is to understand every layer of a mo
 
 - **Bitboards:** the board is stored as twelve 64-bit numbers, one per piece type, so finding moves is fast bit arithmetic.
 - **Correct rules:** castling, en passant, promotion, check, checkmate, stalemate, the fifty-move rule, repetition and insufficient material. Impossible positions (two white kings, pawns on the back rank and so on) are rejected.
-- **Search:** alpha-beta with iterative deepening, aspiration windows, principal variation search, a transposition table, null-move pruning, late move reductions, check extensions, killer and history moves, and static exchange evaluation (SEE).
-- **Hand-written evaluation:** material, piece-square tables, pawn structure, king safety, mobility, the bishop pair and rook files. It blends smoothly from the middlegame into the endgame, and has extra endgame knowledge so it can mate with king and rook against a lone king.
+- **Search:** alpha-beta with iterative deepening, aspiration windows, principal variation search, a transposition table, null-move pruning, futility and late move pruning, late move reductions, check extensions, killer and history moves, and static exchange evaluation (SEE).
+- **Hand-written evaluation:** material, piece-square tables, pawn structure, king safety, mobility, the bishop pair and rook files. It blends smoothly from the middlegame into the endgame, can mate with king and rook against a lone king, and plays king-and-pawn endings from an exact table.
 - **Time management:** it plans its time for any clock (3+2, 15+10 and so on) and always keeps a safety margin.
 - **UCI protocol:** works in Arena, Cute Chess, Banksia and any other UCI chess program.
 
-### The neural network
+### The neural networks
 
-- **Input:** 18 layers of 8×8 squares (12 for the pieces, plus side to move, castling rights and en passant).
-- **Network:** a small residual convolutional network with two outputs:
-  - a **policy**, which scores each of 4,240 possible moves
-  - a **value**, from −1 (Black is winning) to +1 (White is winning)
-- **Runs inside the engine:** the C++ code computes the network itself, with no Python and no ONNX runtime. The model file has a header, metadata and a SHA-256 checksum, and broken or tampered files are rejected.
+- **Value network:** judges a position. It is a small network in the style of NNUE: 768 piece-and-square inputs, 256 units for each side, trained on positions that Lichess had already analysed with Stockfish. The engine updates it piece by piece instead of recomputing it, so Neural mode searches at roughly two thirds to three quarters of Classical's speed.
+- **Policy network:** scores each of 4,240 possible moves. It is a residual convolutional network (4.4 million weights) trained on moves played by strong players.
+- **Runs inside the engine:** the C++ code computes both networks itself, with no Python and no ONNX runtime. The model file has a header, metadata and a SHA-256 checksum, and broken or tampered files are rejected.
 - **Three evaluation modes**, chosen per game or per analysis:
   - **Classical:** the hand-written evaluation (the default).
-  - **Neural:** the network's value.
+  - **Neural:** the value network.
   - **Hybrid:** a weighted mix of the two.
   - Optional **policy ordering** lets the network decide which moves to look at first.
 - **Honest reporting:** every search reports the mode it really used and how many times it ran the network. If no model is loaded, the engine says so instead of quietly using Classical.
@@ -79,6 +81,7 @@ It is a personal learning project. The goal is to understand every layer of a mo
 - **One command:** goes from Lichess `.pgn.zst` archives to a checked model file.
 - **Streaming:** reads compressed archives without unpacking them, using 8 worker processes.
 - **Filters:** rated games only, both players rated 1800+, no bullet games, no abandoned games.
+- **Two kinds of labels:** the moves people played (policy) and Stockfish's published evaluations (value).
 - **No data leaks:** games, not positions, are split into training, validation and test sets, so one game never appears in two sets.
 - **Evaluation:** move accuracy, value error and calibration, also broken down by game phase and rating.
 - **Verification:** after export, the C++ engine and PyTorch evaluate the same 64 test positions and must agree.
@@ -95,14 +98,14 @@ It is a personal learning project. The goal is to understand every layer of a mo
   - Start from any FEN or PGN.
 - **Board:**
   - Right-click arrows and square highlights in four colours, with a tap mode for phones.
-  - 7 board themes and 3 piece sets.
+  - 8 board themes and 3 piece sets.
   - Coordinates, legal-move hints and adjustable animations.
   - A fullscreen mode.
 - **Analysis:**
-  - Live engine lines over WebSocket: evaluation bar, best-move arrow, depth, nodes, speed, time and the full best line.
+  - Live engine lines over WebSocket, updated after every depth: evaluation bar, best-move arrow, nodes, speed, time and the full best line.
   - A **whole-game evaluation graph**; click any point to jump to that move.
   - Load and export FEN and PGN.
-- **Learn:** tactics exercises on forks, pins, skewers, back-rank mates and discovered checks.
+- **Learn:** seven tactics exercises, from the fork to the rook sacrifice.
 - **Games:** save, import, export and re-open games. They are kept in your browser.
 - **About:** live server, engine and model status.
 - **Settings:** dark, light or system theme, plus every board option, all saved in the browser.
@@ -132,12 +135,12 @@ flowchart LR
     Engine --> Search[alpha-beta search + hash table]
     Search --> Eval{evaluation}
     Eval --> Classical[hand-written]
-    Eval --> Neural[neural network in C++]
+    Eval --> Neural[value network in C++]
     Lichess[(Lichess games)] --> Pipeline[PyTorch training pipeline]
     Pipeline -->|.rks model file| Neural
 ```
 
-**The one hard rule:** Python is never inside the engine's thinking loop. The network is trained offline, saved to a file, and run by C++ code. The engine builds and plays with no Python, no internet connection and no model at all.
+**The one hard rule:** Python is never inside the engine's thinking loop. The networks are trained offline, saved to a file, and run by C++ code. The engine builds and plays with no Python, no internet connection and no model at all.
 
 ### What happens when you make a move
 
@@ -162,7 +165,7 @@ sequenceDiagram
 1. **Iterative deepening:** search 1 move deep, then 2, then 3, and so on. Every finished depth gives a usable move, so the engine can stop at any moment and still play.
 2. **Alpha-beta and PVS:** skip branches that cannot change the result, and check the expected best line first.
 3. **Transposition table:** remember positions already searched, because the same position is often reached by different move orders.
-4. **Pruning and reductions:** null-move pruning and late move reductions spend less time on moves that are probably bad.
+4. **Pruning and reductions:** null-move pruning, futility pruning and late move reductions spend less time on moves that are probably bad.
 5. **Move ordering:** try the most promising moves first (the remembered best move, good captures, killer moves, then history). Good ordering makes pruning far more effective.
 6. **Quiescence search:** at the end of the search, keep following captures, so the engine never judges a position in the middle of a trade.
 
@@ -172,25 +175,12 @@ Full details are in [docs/ENGINE.md](docs/ENGINE.md).
 
 All numbers were measured on one laptop: Intel Core i5-12450H, 16 GB RAM, Windows 11, GCC 14.2 with `-O3`, **one search thread**. Speed changes with system load, so node counts are the reliable way to compare builds.
 
-### Search speed (`rooksac_bench --depth 8`)
+### Search (2026-12-19)
 
-| Position | Nodes | Time | Positions per second | Best move (UCI) |
-| --- | ---: | ---: | ---: | --- |
-| Start position | 137,761 | 0.12 s | 1,110,975 | g1f3 |
-| Kiwipete (complex middlegame) | 1,231,623 | 1.92 s | 641,136 | e2a6 |
-| Tactical middlegame | 177,218 | 0.25 s | 720,398 | d1d3 |
-| Kingside attack | 653,877 | 0.82 s | 802,303 | c3d5 |
-| Rook endgame | 46,790 | 0.04 s | 1,199,743 | b4f4 |
-| Queen endgame | 162,091 | 0.07 s | 2,419,268 | b2e5 |
-| **All 8 positions** | **2,414,013** | **3.2 s** | **about 750,000** | |
-
-### What the search improvements bought (bench at depth 4)
-
-| Build | Total nodes | Change |
-| --- | ---: | --- |
-| Before pruning and SEE | 160,234 | |
-| After pruning and SEE | 39,079 | **4.1× fewer nodes** for the same depth |
-| Current (with check extension) | 40,238 | |
+| Change | Before | After |
+| --- | ---: | ---: |
+| Faster move generation: speed on an identical search tree | 276,000 positions/s | **891,000 positions/s** |
+| New pruning: positions needed for depth 12 (five test positions) | 49.5 million | **4.5 million** |
 
 ### Correctness
 
@@ -198,44 +188,30 @@ All numbers were measured on one laptop: Intel Core i5-12450H, 16 GB RAM, Window
 | --- | --- |
 | Perft suite: 23 positions, depths 4–7, with castling, en passant, promotion and pin edge cases | every count matches, in about 2 s |
 | Full-tree walk: hash, make/unmake and FEN round trip checked at every node | passes |
-| AddressSanitizer + UndefinedBehaviorSanitizer on Linux (last run for v1.0.0-rc.1) | 15/15 suites, no reports |
-| C++ vs PyTorch network output on 64 positions | largest value difference 0.00000066 |
-
-### Evaluation modes compared (2 s per position, 3-epoch model)
-
-| Mode | Positions per second | Average depth reached |
-| --- | ---: | ---: |
-| Classical | about 847,000 | 10.4 |
-| Classical + policy ordering | about 49,000 | 5.8 |
-| Hybrid (50/50) | about 1,100 | 2.6 |
-| Neural | about 1,000 | 2.2 |
-
-The network is about **1,000 times slower per position** than the hand-written evaluation, because it runs a full convolutional network for every position. In the same time it searches only 2–3 moves deep instead of 10.
-
-### The trained model (held-out test set, 20,000 positions)
-
-| Metric | 1 epoch | 3 epochs |
-| --- | ---: | ---: |
-| Its first choice is the move the human played | 25.5% | **30.4%** |
-| The human's move is in its top 5 | 59.0% | **65.8%** |
-| Value error (MSE; always guessing "draw" scores 0.945) | 0.868 | 0.863 |
-| The value picks the winner of decisive games | 58.4% | 59.3% |
+| AddressSanitizer + UndefinedBehaviorSanitizer on Linux (GCC 13.3, 2026-12-19) | 15/15 suites, no reports |
+| C++ vs PyTorch network output on 64 positions | matches; checked after every export |
 
 ### Engine matches
 
-Matches use balanced openings, each played once with each colour, at 5 seconds + 0.05 s per move. Each result comes with an Elo estimate and a 95% confidence interval.
+Balanced openings, each played once with each colour, at 5 seconds + 0.05 s per move. Elo differences come with a 95% confidence interval.
 
-| Match | Games | Win / Draw / Loss | Score | Result |
+| Match (2026-12-19) | Games | Win / Draw / Loss | Score | Result |
 | --- | ---: | --- | ---: | --- |
-| v1.0.0-rc.1 vs the build before it | 60 | 15 / 36 / 9 | 55.0% | +35 Elo [−20, +92], not yet conclusive |
-| Hybrid (1-epoch model) vs Classical | 20 | 0 / 15 / 5 | 37.5% | −89 Elo [−164, −21], **Classical stronger** |
-| Hybrid (3-epoch model) vs Classical | 20 | 0 / 11 / 9 | 27.5% | −168 Elo [−280, −82], **Classical stronger** |
+| Corrected piece tables vs the build before | 120 | 97 / 9 / 14 | 84.6% | **+296 Elo** [+226, +393] |
+| New pruning vs the build before | 120 | 71 / 31 / 18 | 72.1% | **+165 Elo** [+111, +227] |
+| Neural (pilot network) vs Classical | 120 | 46 / 22 / 52 | 47.5% | −17 Elo [−75, +39], too close to call |
+
+### The networks so far
+
+| | Value network (pilot) | Policy network |
+| --- | --- | --- |
+| Training | 1 pass over 7 million positions | 3 passes over 0.65 million positions |
+| Result on games it never saw | typical error of 36 centipawns against Stockfish's published evaluation | the human's move is its first choice 30.4% of the time, and in its top five 65.8% |
 
 ### What the numbers mean
 
-- **The classical engine is the strong part**, and it is the default everywhere.
-- **The network learned to predict human moves:** 30% exactly right and 66% in its top five, from only 0.65 million positions, and these numbers improved with more training.
-- **Its judgement of who is winning (the value) barely improved**, and the network is far too slow. Together these make the neural modes weaker than Classical today. A competitive neural engine needs a much faster network design (such as NNUE) and far more training data. That is the main future work.
+- **Classical is the default.** It needs no model file, and no neural mode has been shown to beat it.
+- **The value network is a pilot.** It was trained for one short pass to prove the design. The network used before it lost clearly to Classical; this one is about level. A full run on 64 million positions is prepared but has not been done, so there are no results for it.
 - **No Elo rating against other engines has been measured**, so none is claimed. The six levels in the app are search depths, not ratings.
 
 ## Quick start
@@ -334,7 +310,7 @@ uv run python -m research.pipeline run --smoke-test --output research/runs/smoke
 
 # Real training on archives from https://database.lichess.org/
 uv run python -m research.pipeline run --config research/configs/lichess.toml \
-    --input "/path/to/lichess_db_standard_rated_2014-0*.pgn.zst" \
+    --input "/path/to/lichess_db_standard_rated_2014-*.pgn.zst" \
     --output research/runs/my-run
 ```
 
@@ -343,7 +319,7 @@ The run folder gets:
 - metrics and checkpoints
 - the model file `model/rooksac_policy_value.rks`
 
-A 3-epoch run on 40,000 games took about 35 minutes on the laptop CPU above. A GPU is used automatically if one is available. [docs/ML.md](docs/ML.md) explains every stage and metric.
+On the laptop CPU above, the policy network took about 35 minutes (40,000 games, 3 epochs). The value network trains on about 160,000 positions per second, so one pass over 64 million positions takes roughly seven minutes. The policy network uses a CUDA GPU when one is available; the value network trains on the CPU. [docs/ML.md](docs/ML.md) explains every stage and metric.
 
 ## Testing
 
@@ -351,12 +327,12 @@ A 3-epoch run on 40,000 games took about 35 minutes on the laptop CPU above. A G
 | --- | --- | --- |
 | Engine (15 suites) | rules, perft, hashing, search, tactics, endgames, UCI, time control, model loading | `ctest --test-dir build` |
 | Backend (35 tests) | API, validation, rate limit, worker pool, timeouts, cancellation, crashes, eval modes, using real engine processes | `uv run python -m unittest discover -s app/backend/tests` |
-| ML pipeline (39 tests) | features, move encoding, dataset, training, export, a full smoke run, C++ parity | `uv run python -m unittest discover -s research/tests` |
+| ML pipeline (46 tests) | features, move encoding, dataset, training, export, a full smoke run, C++ parity | `uv run python -m unittest discover -s research/tests` |
 | Tools (7 tests) | model download checks, Dockerfiles | `uv run python -m unittest discover -s tools/tests` |
-| Frontend (55 tests) | rules, clocks, premoves, annotations, settings, lessons, the play flow | `cd app/frontend && npm test` |
-| End-to-end (9 tests) | a real browser against the real backend and engine: play, checkmate, promotion, analysis, pages, settings, phone layout | `cd app/frontend && npm run e2e` |
+| Frontend (58 tests) | rules, clocks, premoves, annotations, settings, lessons, the play flow | `cd app/frontend && npm test` |
+| End-to-end (10 tests) | a real browser against the real backend and engine: play, checkmate, promotion, analysis, pages, settings, phone layout | `cd app/frontend && npm run e2e` |
 
-GitHub Actions builds and tests the engine, runs the Python suites and the frontend checks, and builds the backend Docker image on every push and pull request to `main`.
+GitHub Actions builds and tests the engine, runs the Python suites and the frontend checks, and builds both Docker images on every push and pull request to `main`.
 
 ## Tech stack
 
@@ -407,15 +383,14 @@ rooksac/
 
 **Limitations today:**
 - No Elo rating against other engines has been measured.
-- The neural modes are slower and weaker than Classical (see [Benchmarks](#benchmarks)).
+- The value network has only had a short pilot run, and Neural mode is no stronger than Classical yet.
 - The search uses one thread, with no pondering, opening book or endgame tablebases.
 - The web app has no accounts or online play; games are kept in the browser.
 - The backend uses python-chess, which is GPL-3.0-or-later (see [PROVENANCE](docs/PROVENANCE.md)).
 
 **Next steps:**
-- A fast, incrementally updated network (NNUE-style), so neural evaluation can compete with classical search.
-- Training on much more data, judged by engine matches rather than by loss alone.
-- Larger matches and a measured rating against known engines.
+- The full value-network run, judged by engine matches rather than by loss alone.
+- A measured rating against known engines.
 - Browser tests and sanitizer runs in CI.
 
 ## License
