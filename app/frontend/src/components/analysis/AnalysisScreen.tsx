@@ -184,9 +184,9 @@ export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({ look, initialPgn
     const graphPoints = fens.map((f) => evaluation.pointFor(f));
 
     return (
-        <div className="mx-auto flex max-w-7xl flex-col gap-6 px-3 py-4 sm:px-5 lg:flex-row lg:items-start lg:justify-center">
+        <div className="mx-auto grid max-w-7xl grid-cols-[minmax(0,1fr)] gap-x-6 gap-y-4 px-3 py-4 sm:px-5 lg:grid-cols-[minmax(0,max(22rem,calc(100dvh-8.5rem)))_25rem] lg:grid-rows-[auto_1fr] lg:items-start lg:justify-center">
             <h1 className="sr-only">Analysis board</h1>
-            <div className="mx-auto flex w-full max-w-[min(100%,max(22rem,calc(100dvh-8.5rem)))] flex-col gap-3 lg:mx-0">
+            <div className="mx-auto flex w-full max-w-[min(100%,max(22rem,calc(100dvh-8.5rem)))] flex-col gap-3">
                 <div className="flex gap-2">
                     <EvalBar score={score} orientation={orientation} />
                     <div className="min-w-0 flex-1">
@@ -233,39 +233,9 @@ export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({ look, initialPgn
                         onClear={() => setNotes((prev) => ({ ...prev, [fen]: NO_ANNOTATIONS }))}
                     />
                 )}
-
-                <Card title="Whole game">
-                    {line.moves.length === 0 ? (
-                        <p className="text-sm text-muted">Play some moves or load a PGN, then the engine can graph who was ahead after each one.</p>
-                    ) : (
-                        <EvalGraph points={graphPoints} moves={line.moves.map((m) => m.san)} currentPly={ply} onSelectPly={setPly} />
-                    )}
-                    <div className="mt-3 flex flex-wrap items-center gap-3">
-                        {graphBusy ? (
-                            <>
-                                <Button size="sm" onClick={evaluation.cancel}>
-                                    <Square size={14} aria-hidden="true" /> Stop
-                                </Button>
-                                <span role="status" className="text-sm text-muted">
-                                    Evaluating {evaluation.progress?.done} / {evaluation.progress?.total}…
-                                </span>
-                            </>
-                        ) : (
-                            <Button size="sm" variant="primary" disabled={line.moves.length === 0 || problem !== null} onClick={() => void evaluation.run(fens)}>
-                                <LineChart size={14} aria-hidden="true" /> Evaluate game
-                            </Button>
-                        )}
-                        <DepthSelect value={graphDepth} options={GRAPH_DEPTHS} disabled={graphBusy} onChange={setGraphDepth} />
-                    </div>
-                    {evaluation.error && (
-                        <p role="alert" className="mt-2 text-sm text-danger">
-                            {evaluation.error}
-                        </p>
-                    )}
-                </Card>
             </div>
 
-            <aside className="flex w-full shrink-0 flex-col gap-4 lg:w-[25rem]">
+            <aside className="flex min-w-0 flex-col gap-4 lg:row-span-2">
                 <div className="overflow-hidden rounded-panel border border-line bg-surface shadow-panel">
                     <section aria-labelledby="engine-title" className="p-4">
                         <div className="flex items-center justify-between gap-3">
@@ -399,6 +369,36 @@ export const AnalysisScreen: React.FC<AnalysisScreenProps> = ({ look, initialPgn
                     )}
                 </Card>
             </aside>
+
+            <Card title="Whole game">
+                {line.moves.length === 0 ? (
+                    <p className="text-sm text-muted">Play some moves or load a PGN, then the engine can graph who was ahead after each one.</p>
+                ) : (
+                    <EvalGraph points={graphPoints} moves={line.moves.map((m) => m.san)} currentPly={ply} onSelectPly={setPly} />
+                )}
+                <div className="mt-3 flex flex-wrap items-center gap-3">
+                    {graphBusy ? (
+                        <>
+                            <Button size="sm" onClick={evaluation.cancel}>
+                                <Square size={14} aria-hidden="true" /> Stop
+                            </Button>
+                            <span role="status" className="text-sm text-muted">
+                                Evaluating {evaluation.progress?.done} / {evaluation.progress?.total}…
+                            </span>
+                        </>
+                    ) : (
+                        <Button size="sm" variant="primary" disabled={line.moves.length === 0 || problem !== null} onClick={() => void evaluation.run(fens)}>
+                            <LineChart size={14} aria-hidden="true" /> Evaluate game
+                        </Button>
+                    )}
+                    <DepthSelect value={graphDepth} options={GRAPH_DEPTHS} disabled={graphBusy} onChange={setGraphDepth} />
+                </div>
+                {evaluation.error && (
+                    <p role="alert" className="mt-2 text-sm text-danger">
+                        {evaluation.error}
+                    </p>
+                )}
+            </Card>
 
             <PromotionDialog
                 isOpen={pendingPromotion !== null}
