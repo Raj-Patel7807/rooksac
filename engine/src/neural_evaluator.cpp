@@ -80,8 +80,9 @@ void convolve(const NativeConv& layer, const float* in, float* out, bool applyRe
 /// Dot product in eight independent lanes, so it vectorises without relaxed floating-point rules.
 float dot(const float* a, const float* b, std::size_t count) noexcept {
     std::array<float, 8> lanes{};
+    const std::size_t vectorised = count - count % 8;
     std::size_t i = 0;
-    for (; i + 8 <= count; i += 8) {
+    for (; i < vectorised; i += 8) {
         for (std::size_t lane = 0; lane < 8; ++lane) {
             lanes[lane] += a[i + lane] * b[i + lane];
         }
