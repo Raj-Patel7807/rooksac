@@ -55,7 +55,7 @@ max_positions = 20000      # test positions scored (legal-move metrics replay ev
 batch_size = 512
 
 # The value network used for leaf scores. It learns from positions that Lichess already analysed
-# with Stockfish ([%eval] comments), so it wants more archives than the policy network: about 10%
+# with Stockfish ([%eval] comments), so it wants more archives than the policy network: about 13%
 # of games carry them. Empty inputs means the [data] archives.
 [value]
 inputs = []

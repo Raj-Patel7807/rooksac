@@ -41,12 +41,10 @@ class _SparseSum(torch.autograd.Function):
         return None, None, ctx.columns @ grad
 
 
-def _ones(starts: torch.Tensor, indices: torch.Tensor, shape) -> torch.Tensor:
-    return torch.sparse_csr_tensor(starts, indices, torch.ones(len(indices)), shape, check_invariants=False)
-
-
-def _starts(counts: torch.Tensor) -> torch.Tensor:
-    return torch.cat([counts.new_zeros(1), counts.cumsum(0)])
+def _ones(starts: np.ndarray, indices: np.ndarray, shape) -> torch.Tensor:
+    """Sparse matrix of ones in CSR form."""
+    return torch.sparse_csr_tensor(torch.from_numpy(starts.astype(np.int32)), torch.from_numpy(indices.astype(np.int32)),
+                                   torch.ones(len(indices)), shape, check_invariants=False)
 
 
 class ValueNet(nn.Module):
@@ -56,27 +54,27 @@ class ValueNet(nn.Module):
         self.features = nn.Parameter(torch.empty(NO_PIECE, hidden).uniform_(-0.1, 0.1))
         self.feature_bias = nn.Parameter(torch.full((hidden,), 0.1))
         self.output = nn.Linear(2 * hidden, OUTPUT_BUCKETS)
-
-    def _sum_features(self, features: torch.Tensor, counts: torch.Tensor) -> torch.Tensor:
-        """Sums the weight rows of each position's features, given as one flat list."""
-        position = torch.repeat_interleave(torch.arange(len(counts)), counts)
-        order = torch.argsort(features, stable=True)
-        rows = _ones(_starts(counts), features, (len(counts), NO_PIECE))
-        columns = _ones(_starts(torch.bincount(features, minlength=NO_PIECE)), position[order], (NO_PIECE, len(counts)))
-        return _SparseSum.apply(rows, columns, self.features)
+        # Swapping the colour and flipping the rank turns a feature in White's view into Black's.
+        self.register_buffer("black_view", ((torch.arange(NO_PIECE) + 384) % 768) ^ 56, persistent=False)
 
     def forward(self, pieces: torch.Tensor, white_to_move: torch.Tensor) -> torch.Tensor:
         """Logit from the side to move's perspective for (batch, 32) padded piece features."""
         present = pieces != NO_PIECE
         counts = present.sum(dim=1)
-        white = pieces[present]
-        black = ((white + 384) % 768) ^ 56  # swapping the colour and flipping the rank gives Black's view
-        side_is_white = torch.repeat_interleave(white_to_move.bool(), counts)
-        own = self._sum_features(torch.where(side_is_white, white, black), counts)
-        other = self._sum_features(torch.where(side_is_white, black, white), counts)
-        hidden = (torch.cat([own, other], dim=1) + self.feature_bias.repeat(2)).clamp(0.0, 1.0).square()
+        features = pieces[present].numpy().astype(np.uint16)
+        positions = np.repeat(np.arange(len(pieces)), counts.numpy())
+        rows = _ones(np.append(0, np.cumsum(counts.numpy())), features, (len(pieces), NO_PIECE))
+        per_feature = np.bincount(features, minlength=NO_PIECE)
+        columns = _ones(np.append(0, np.cumsum(per_feature)), positions[np.argsort(features, kind="stable")],
+                        (NO_PIECE, len(pieces)))
+        # Both views use the same pieces, so one sparse product computes them side by side.
+        views = _SparseSum.apply(rows, columns, torch.cat([self.features, self.features[self.black_view]], dim=1))
+        views = (views + self.feature_bias.repeat(2)).clamp(0.0, 1.0).square()
+        white, black = views.split(self.hidden, dim=1)
+        white_moves = white_to_move.bool().unsqueeze(1)
+        ordered = torch.cat([torch.where(white_moves, white, black), torch.where(white_moves, black, white)], dim=1)
         bucket = (counts.unsqueeze(1) - 1) // 4
-        return self.output(hidden).gather(1, bucket).squeeze(1)
+        return self.output(ordered).gather(1, bucket).squeeze(1)
 
 
 def targets(batch: np.ndarray, result_weight: float) -> np.ndarray:
@@ -137,6 +135,9 @@ def train_value_net(data_dir: str, output: str, *, hidden: int, epochs: int, bat
             optimizer.step()
             scheduler.step()
             total += loss.item() * len(batch)
+            step = i // batch_size + 1
+            if step % 500 == 0:
+                print(f"    step {step}/{steps // epochs}, {time.time() - started:.0f}s", flush=True)
         metrics = evaluate_value_net(model, val)
         history.append({"epoch": epoch, "train_loss": total / len(train), **metrics})
         print(f"  value epoch {epoch}/{epochs}: train {total / len(train):.5f}, val vs engine "

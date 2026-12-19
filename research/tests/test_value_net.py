@@ -35,18 +35,27 @@ class TestValueData(unittest.TestCase):
         # Dropped: after 1...d5 (a capture follows), after 3.Bb5+ (check), the last move (nothing follows).
         self.assertEqual([(white, cp, result) for _, white, cp, result in records], [(0, 20, 1), (0, 40, 1), (1, 60, 1)])
 
-    def test_sparse_layer_matches_a_dense_product(self):
-        model = ValueNet(hidden=4)
-        counts = torch.tensor([2, 3])
-        features = torch.tensor([5, 700, 5, 9, 64])
-        dense = torch.zeros(2, NO_PIECE)
-        dense[0, [5, 700]] = 1.0
-        dense[1, [5, 9, 64]] = 1.0
-        scale = torch.tensor([[1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]])
-        total = model._sum_features(features, counts)
-        (total * scale).sum().backward()
-        self.assertTrue(torch.allclose(total, dense @ model.features))
-        self.assertTrue(torch.allclose(model.features.grad, dense.T @ scale))
+    def test_sparse_layer_matches_embedding_bag(self):
+        model = ValueNet(hidden=8)
+        boards = [chess.Board(), chess.Board("4k3/7p/8/8/8/8/PPP5/4K3 b - - 0 1")]
+        pieces = torch.tensor([piece_features(b) for b in boards])
+        white_to_move = torch.tensor([1, 0])
+
+        def reference(features):
+            table = torch.cat([features, torch.zeros(1, 8)])
+            flipped = torch.where(pieces == NO_PIECE, pieces, ((pieces + 384) % 768) ^ 56)
+            views = [torch.nn.functional.embedding_bag(p, table, mode="sum", padding_idx=NO_PIECE) + model.feature_bias
+                     for p in (pieces, flipped)]
+            own = torch.stack([views[0][0], views[1][1]])
+            other = torch.stack([views[1][0], views[0][1]])
+            hidden = torch.cat([own, other], dim=1).clamp(0.0, 1.0).square()
+            return model.output(hidden)[[0, 1], [7, 1]]
+
+        model(pieces, white_to_move).sum().backward()
+        expected = model.features.detach().clone().requires_grad_()
+        reference(expected).sum().backward()
+        self.assertTrue(torch.allclose(model(pieces, white_to_move), reference(expected), atol=1e-5))
+        self.assertTrue(torch.allclose(model.features.grad, expected.grad, atol=1e-5))
 
     def test_piece_features_cover_the_board(self):
         features = piece_features(chess.Board())
