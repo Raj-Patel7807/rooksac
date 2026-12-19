@@ -38,9 +38,9 @@ export interface EngineOptions {
 export const DEFAULT_ENGINE_OPTIONS: EngineOptions = { evalMode: "Classical", neuralWeight: 50, usePolicy: false };
 
 export const EVAL_MODE_INFO: Record<EvalMode, { label: string; summary: string }> = {
-    Classical: { label: "Classical", summary: "Hand-written evaluation. Fastest and currently the strongest." },
-    Neural: { label: "Neural", summary: "Trained value network only. Experimental and about 1000× slower per position." },
-    Hybrid: { label: "Hybrid", summary: "Blend of classical and neural scores. Experimental." },
+    Classical: { label: "Classical", summary: "Hand-written rules score each position. Fastest, and needs no model." },
+    Neural: { label: "Neural", summary: "A network trained on Stockfish's evaluations scores each position. Experimental." },
+    Hybrid: { label: "Hybrid", summary: "A blend of the two scores. Experimental." },
 };
 
 /** Match and speed results shown on the About page. Details and conditions: docs/ENGINE.md. */
