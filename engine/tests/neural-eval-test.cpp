@@ -442,9 +442,14 @@ void testValueNetworkPerspective() {
         return evaluator.valueNetLogit(*position);
     };
     // Three pawns against one: 0.3^2 - 0.1^2.
-    require(std::abs(logit("4k3/7p/8/8/8/8/PPP5/4K3 w - - 0 1") - 0.08f) < 1e-6f, "White to move, White ahead");
-    require(std::abs(logit("4k3/7p/8/8/8/8/PPP5/4K3 b - - 0 1") + 0.08f) < 1e-6f, "Black to move, White ahead");
-    require(std::abs(logit("4k3/ppp5/8/8/8/8/7P/4K3 b - - 0 1") - 0.08f) < 1e-6f, "Colours reversed");
+    require(std::abs(logit("4k3/7p/8/8/8/8/PPP5/4K3 w - - 0 1") - 0.08f) < 1e-4f, "White to move, White ahead");
+    require(std::abs(logit("4k3/7p/8/8/8/8/PPP5/4K3 b - - 0 1") + 0.08f) < 1e-4f, "Black to move, White ahead");
+    require(std::abs(logit("4k3/ppp5/8/8/8/8/7P/4K3 b - - 0 1") - 0.08f) < 1e-4f, "Colours reversed");
+    // The incremental first layer gives the same bits whatever was evaluated before.
+    const float first = logit("4k3/7p/8/8/8/8/PPP5/4K3 w - - 0 1");
+    (void)logit("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
+    (void)logit("4k3/7p/8/8/8/P7/1PP5/4K3 b - - 0 1");
+    require(logit("4k3/7p/8/8/8/8/PPP5/4K3 w - - 0 1") == first, "Scores do not depend on earlier positions");
     const auto position = Position::fromFen("4k3/7p/8/8/8/8/PPP5/4K3 w - - 0 1");
     require(evaluator.evaluateSideToMove(*position) == 28, "The logit is converted to centipawns");
     std::filesystem::remove(path);

@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <numeric>
 #include <sstream>
 #include <vector>
 
@@ -357,6 +358,14 @@ bool NeuralEvaluator::loadModel(std::string_view modelPath, bool allowFallback) 
             !readWeights(valueNet_.outputB, kValueBuckets)) {
             return fail(nonFiniteWeight ? "NaN or Inf weight in" : "Truncated", " value network weights");
         }
+        // Floats on a 2^-16 grid add and subtract exactly (while sums stay below 256), so updating
+        // the accumulator piece by piece never drifts and a score cannot depend on search history.
+        for (std::vector<float>* weights : {&valueNet_.featureW, &valueNet_.featureB}) {
+            for (float& x : *weights) {
+                x = std::round(x * 65536.0f) / 65536.0f;
+            }
+        }
+        resetAccumulator();
     }
 
     // 4. Read & Verify SHA-256 Checksum
@@ -431,40 +440,61 @@ float NeuralEvaluator::cnnValueLogit(const std::vector<float>& tower) const {
     return valueFc2B_[0] + dot(hidden.data(), valueFc2W_.data(), hidden.size());
 }
 
-float NeuralEvaluator::valueNetLogit(const Position& position) const {
-    const std::size_t hidden = valueNet_.hidden;
-    std::vector<float>& own = ownAccumulator_;
-    std::vector<float>& enemy = enemyAccumulator_;
-    own = valueNet_.featureB;
-    enemy = valueNet_.featureB;
+void NeuralEvaluator::resetAccumulator() const {
+    accumulatorPieces_.fill(0);
+    whiteAccumulator_ = valueNet_.featureB;
+    blackAccumulator_ = valueNet_.featureB;
+}
 
-    // Each side sees its own pieces first and the board from its own back rank.
-    const Color us = position.sideToMove();
-    const std::size_t ourFlip = (us == Color::White) ? 0U : 56U;
-    for (const Color color : {Color::White, Color::Black}) {
-        for (std::size_t type = 0; type < 6; ++type) {
-            for (const Square square : BitboardSquares(position.pieces(color, static_cast<PieceType>(type + 1)))) {
-                const std::size_t sq = squareIndex(square);
-                const std::size_t ownIndex = ((color == us ? 0U : 6U) + type) * 64U + (sq ^ ourFlip);
-                const std::size_t enemyIndex = ((color == us ? 6U : 0U) + type) * 64U + (sq ^ ourFlip ^ 56U);
-                const float* ownRow = valueNet_.featureW.data() + ownIndex * hidden;
-                const float* enemyRow = valueNet_.featureW.data() + enemyIndex * hidden;
-                for (std::size_t i = 0; i < hidden; ++i) {
-                    own[i] += ownRow[i];
-                    enemy[i] += enemyRow[i];
-                }
+void NeuralEvaluator::updateAccumulator(const Position& position) const {
+    std::array<Bitboard, 12> pieces{};
+    int differences = 0;
+    for (std::size_t piece = 0; piece < pieces.size(); ++piece) {
+        pieces[piece] = position.pieces(piece < 6 ? Color::White : Color::Black, static_cast<PieceType>(piece % 6 + 1));
+        differences += std::popcount(pieces[piece] ^ accumulatorPieces_[piece]);
+    }
+    if (differences > std::popcount(position.totalOccupancy())) {
+        resetAccumulator();
+    }
+
+    const std::size_t hidden = valueNet_.hidden;
+    float* white = whiteAccumulator_.data();
+    float* black = blackAccumulator_.data();
+    for (std::size_t piece = 0; piece < pieces.size(); ++piece) {
+        for (const Square square : BitboardSquares(pieces[piece] ^ accumulatorPieces_[piece])) {
+            // White's view has White's pieces first; Black's view swaps colours and flips the ranks.
+            const std::size_t sq = squareIndex(square);
+            const float* whiteRow = valueNet_.featureW.data() + (piece * 64U + sq) * hidden;
+            const float* blackRow = valueNet_.featureW.data() + ((piece + 6U) % 12U * 64U + (sq ^ 56U)) * hidden;
+            const float sign = (pieces[piece] >> sq & 1U) != 0 ? 1.0f : -1.0f;
+            for (std::size_t i = 0; i < hidden; ++i) {
+                white[i] += sign * whiteRow[i];
+                black[i] += sign * blackRow[i];
             }
         }
     }
-    for (std::vector<float>* side : {&own, &enemy}) {
-        for (float& x : *side) {
-            x = std::clamp(x, 0.0f, 1.0f);
-            x *= x;
-        }
-    }
+    accumulatorPieces_ = pieces;
+}
+
+float NeuralEvaluator::valueNetLogit(const Position& position) const {
+    updateAccumulator(position);
+    const std::size_t hidden = valueNet_.hidden;
     const std::size_t bucket = static_cast<std::size_t>(std::popcount(position.totalOccupancy()) - 1) / 4U;
     const float* weights = valueNet_.outputW.data() + bucket * 2U * hidden;
-    return valueNet_.outputB[bucket] + dot(own.data(), weights, hidden) + dot(enemy.data(), weights + hidden, hidden);
+
+    std::array<float, 8> sums{};
+    const auto addSide = [&](const std::vector<float>& side, const float* sideWeights) {
+        for (std::size_t i = 0; i < hidden; i += sums.size()) {
+            for (std::size_t lane = 0; lane < sums.size(); ++lane) {
+                const float x = std::min(std::max(side[i + lane], 0.0f), 1.0f);
+                sums[lane] += x * x * sideWeights[i + lane];
+            }
+        }
+    };
+    const bool whiteToMove = position.sideToMove() == Color::White;
+    addSide(whiteToMove ? whiteAccumulator_ : blackAccumulator_, weights);
+    addSide(whiteToMove ? blackAccumulator_ : whiteAccumulator_, weights + hidden);
+    return std::accumulate(sums.begin(), sums.end(), valueNet_.outputB[bucket]);
 }
 
 std::pair<float, std::vector<float>> NeuralEvaluator::forwardPass(const FeatureTensor& input) const {

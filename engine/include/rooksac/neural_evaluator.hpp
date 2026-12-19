@@ -250,9 +250,13 @@ private:
     mutable std::uint64_t valueEvaluations_ = 0;
     mutable std::uint64_t policyEvaluations_ = 0;
 
-    // Reused between leaf evaluations to avoid allocating.
-    mutable std::vector<float> ownAccumulator_;
-    mutable std::vector<float> enemyAccumulator_;
+    // First-layer sums of the last position evaluated, from each side's view. Search visits
+    // similar positions one after another, so only the pieces that differ are added or removed.
+    void resetAccumulator() const;
+    void updateAccumulator(const Position& position) const;
+    mutable std::array<Bitboard, 12> accumulatorPieces_{};
+    mutable std::vector<float> whiteAccumulator_;
+    mutable std::vector<float> blackAccumulator_;
 
     NativeConv convIn_;
     std::vector<NativeResBlock> blocks_;
