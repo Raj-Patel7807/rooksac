@@ -1,8 +1,10 @@
 #include <cassert>
+#include <chrono>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <thread>
 
 #include "rooksac/legal_movegen.hpp"
 #include "rooksac/position.hpp"
@@ -267,6 +269,18 @@ void testStopCommandInterruptsSearch() {
 
     const std::string output = out.str();
     require(output.find("bestmove ") != std::string::npos, "Emits bestmove when stopped");
+
+    // A position whose search ends at once must still wait for "stop".
+    const auto start = std::chrono::steady_clock::now();
+    std::istringstream matedIn("position fen 7k/5Q2/6K1/8/8/8/8/8 b - - 0 1\ngo infinite\n");
+    std::ostringstream matedOut;
+    uci::EngineSession mated(matedIn, matedOut, err);
+    mated.run();
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    require(matedOut.str().find("bestmove") == std::string::npos, "go infinite holds bestmove until stop");
+    mated.processCommand("stop");
+    require(matedOut.str().find("bestmove ") != std::string::npos, "stop releases the best move");
+    require(std::chrono::steady_clock::now() - start < std::chrono::seconds(5), "stop is immediate");
 }
 
 void testUciNeuralConfigurationAndOptions() {

@@ -10,6 +10,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -330,6 +331,7 @@ void EngineSession::handleGo(std::string_view args) {
     search::SearchLimits limits;
     // Default search limits for UCI if unspecified: depth 64
     limits.depth = 64;
+    bool infinite = false;
 
     for (std::size_t i = 0; i < tokens.size(); ++i) {
         if (tokens[i] == "depth" && i + 1 < tokens.size()) {
@@ -382,7 +384,7 @@ void EngineSession::handleGo(std::string_view args) {
             ++i;
         } else if (tokens[i] == "infinite") {
             limits.depth = 64;
-            // No time or node limits
+            infinite = true;
         }
     }
 
@@ -390,10 +392,10 @@ void EngineSession::handleGo(std::string_view args) {
     isSearching_.store(true, std::memory_order_relaxed);
 
     limits.gameHistory = gameHistory_;
-    searchThread_ = std::make_unique<std::thread>(&EngineSession::searchWorker, this, limits);
+    searchThread_ = std::make_unique<std::thread>(&EngineSession::searchWorker, this, limits, infinite);
 }
 
-void EngineSession::searchWorker(search::SearchLimits limits) {
+void EngineSession::searchWorker(search::SearchLimits limits, bool infinite) {
     // If remaining time is specified without explicit timeAllocation, calculate it with TimeManager
     if (limits.remainingTimeMs.has_value() && !limits.timeAllocation.has_value()) {
         TimeControl tc;
@@ -486,6 +488,12 @@ void EngineSession::searchWorker(search::SearchLimits limits) {
          << " value_evals " << evaluator.valueEvaluations()
          << " policy_evals " << evaluator.policyEvaluations() << '\n';
 
+    // UCI: after "go infinite" the best move is sent only once the GUI asks for it, even if
+    // the search has already finished.
+    while (infinite && !stopToken_.isStopped()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+
     // Emit bestmove strictly to stdout
     if (result.bestMove.has_value()) {
         out_ << "bestmove " << formatMove(*result.bestMove) << '\n';
@@ -555,7 +563,11 @@ void EngineSession::handleSetOption(std::string_view args) {
                 fallbackActive_ = false;
                 const auto& meta = evaluator.metadata();
                 out_ << "info string loaded model " << meta.sourcePath << " ("
-                     << meta.numBlocks << "b " << meta.channels << "c " << meta.numActions << "a)\n";
+                     << meta.numBlocks << "b " << meta.channels << "c " << meta.numActions << "a)";
+                if (meta.valueHidden > 0) {
+                    out_ << " value network " << meta.valueHidden;
+                }
+                out_ << '\n';
                 out_.flush();
             }
             return;

@@ -65,7 +65,7 @@ private:
     void handleStop();
     void handleSetOption(std::string_view args);
 
-    void searchWorker(search::SearchLimits limits);
+    void searchWorker(search::SearchLimits limits, bool infinite);
 
     std::istream& in_;
     std::ostream& out_;
