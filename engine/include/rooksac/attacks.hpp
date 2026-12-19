@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cstdint>
 
 #include "rooksac/bitboard.hpp"
@@ -87,11 +88,48 @@ constexpr std::array<Bitboard, kSquareCount> initKingAttacks() noexcept {
     return table;
 }
 
+/// Empty-board rays from every square. The first four directions (N, E, NE, NW) run towards
+/// higher square indices, the last four (S, W, SW, SE) towards lower ones.
+constexpr std::array<std::array<Bitboard, kSquareCount>, 8> initRays() noexcept {
+    constexpr int df[8] = {0, 1, 1, -1, 0, -1, -1, 1};
+    constexpr int dr[8] = {1, 0, 1, 1, -1, 0, -1, -1};
+    std::array<std::array<Bitboard, kSquareCount>, 8> table{};
+    for (std::size_t dir = 0; dir < 8; ++dir) {
+        for (std::size_t sq = 0; sq < kSquareCount; ++sq) {
+            int f = static_cast<int>(sq % 8U) + df[dir];
+            int r = static_cast<int>(sq / 8U) + dr[dir];
+            for (; f >= 0 && f < 8 && r >= 0 && r < 8; f += df[dir], r += dr[dir]) {
+                table[dir][sq] |= Bitboard{1} << (r * 8 + f);
+            }
+        }
+    }
+    return table;
+}
+
 }  // namespace detail
 
 inline constexpr auto kPawnAttacks = detail::initPawnAttacks();
 inline constexpr auto kKnightAttacks = detail::initKnightAttacks();
 inline constexpr auto kKingAttacks = detail::initKingAttacks();
+inline constexpr auto kRays = detail::initRays();
+
+namespace detail {
+
+/// A ray up to and including its first blocker: everything behind the blocker is cut off by
+/// removing the blocker's own ray.
+constexpr Bitboard upwardRay(std::size_t dir, std::size_t square, Bitboard occupancy) noexcept {
+    const Bitboard ray = kRays[dir][square];
+    const Bitboard blockers = ray & occupancy;
+    return blockers == 0 ? ray : ray ^ kRays[dir][static_cast<std::size_t>(std::countr_zero(blockers))];
+}
+
+constexpr Bitboard downwardRay(std::size_t dir, std::size_t square, Bitboard occupancy) noexcept {
+    const Bitboard ray = kRays[dir][square];
+    const Bitboard blockers = ray & occupancy;
+    return blockers == 0 ? ray : ray ^ kRays[dir][static_cast<std::size_t>(63 - std::countl_zero(blockers))];
+}
+
+}  // namespace detail
 
 [[nodiscard]] constexpr Bitboard pawnAttacks(Square square, Color color) noexcept {
     if (!isValidSquare(square)) return kEmptyBitboard;
@@ -112,56 +150,18 @@ inline constexpr auto kKingAttacks = detail::initKingAttacks();
 /// Includes the first blocker encountered in each direction (friendly or enemy).
 [[nodiscard]] constexpr Bitboard bishopAttacks(Square square, Bitboard occupancy) noexcept {
     if (!isValidSquare(square)) return kEmptyBitboard;
-
-    Bitboard attacks = kEmptyBitboard;
-    const int sqF = static_cast<int>(fileOf(square));
-    const int sqR = static_cast<int>(rankOf(square));
-
-    constexpr int df[4] = {1, -1, 1, -1};
-    constexpr int dr[4] = {1, 1, -1, -1};
-
-    for (int dir = 0; dir < 4; ++dir) {
-        int f = sqF + df[dir];
-        int r = sqR + dr[dir];
-        while (f >= 0 && f < 8 && r >= 0 && r < 8) {
-            const auto targetSq = static_cast<Square>(r * 8 + f);
-            attacks |= bit(targetSq);
-            if (testBit(occupancy, targetSq)) {
-                break;
-            }
-            f += df[dir];
-            r += dr[dir];
-        }
-    }
-    return attacks;
+    const std::size_t sq = squareIndex(square);
+    return detail::upwardRay(2, sq, occupancy) | detail::upwardRay(3, sq, occupancy) |
+           detail::downwardRay(6, sq, occupancy) | detail::downwardRay(7, sq, occupancy);
 }
 
 /// \brief Computes rook attacks along 4 cardinal rays until blocked.
 /// Includes the first blocker encountered in each direction (friendly or enemy).
 [[nodiscard]] constexpr Bitboard rookAttacks(Square square, Bitboard occupancy) noexcept {
     if (!isValidSquare(square)) return kEmptyBitboard;
-
-    Bitboard attacks = kEmptyBitboard;
-    const int sqF = static_cast<int>(fileOf(square));
-    const int sqR = static_cast<int>(rankOf(square));
-
-    constexpr int df[4] = {0, 0, 1, -1};
-    constexpr int dr[4] = {1, -1, 0, 0};
-
-    for (int dir = 0; dir < 4; ++dir) {
-        int f = sqF + df[dir];
-        int r = sqR + dr[dir];
-        while (f >= 0 && f < 8 && r >= 0 && r < 8) {
-            const auto targetSq = static_cast<Square>(r * 8 + f);
-            attacks |= bit(targetSq);
-            if (testBit(occupancy, targetSq)) {
-                break;
-            }
-            f += df[dir];
-            r += dr[dir];
-        }
-    }
-    return attacks;
+    const std::size_t sq = squareIndex(square);
+    return detail::upwardRay(0, sq, occupancy) | detail::upwardRay(1, sq, occupancy) |
+           detail::downwardRay(4, sq, occupancy) | detail::downwardRay(5, sq, occupancy);
 }
 
 /// \brief Computes queen attacks as union of bishop and rook rays.

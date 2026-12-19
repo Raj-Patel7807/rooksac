@@ -108,28 +108,64 @@ bool isLegalMove(Position& position, Move move) noexcept {
     return kingSafe;
 }
 
+namespace {
+
+/// Our pieces that shield our king from an enemy slider. Every other piece can move freely while
+/// the king is not in check.
+Bitboard pinnedPieces(const Position& position, Color us) noexcept {
+    const Bitboard kingBb = position.pieces(us, PieceType::King);
+    if (kingBb == kEmptyBitboard) {
+        return kEmptyBitboard;
+    }
+    const Square king = leastSignificantSquare(kingBb);
+    const Color enemy = opposite(us);
+    const Bitboard occupancy = position.totalOccupancy();
+    const Bitboard ours = position.colorOccupancy(us);
+    const Bitboard queens = position.pieces(enemy, PieceType::Queen);
+
+    const auto pinnedBy = [&](auto&& slide, Bitboard sliders) {
+        const Bitboard shield = slide(king, occupancy) & ours;
+        const Bitboard pinners = slide(king, occupancy ^ shield) & sliders & ~slide(king, occupancy);
+        Bitboard pinned = kEmptyBitboard;
+        for (const Square pinner : BitboardSquares(pinners)) {
+            pinned |= slide(pinner, occupancy) & shield;
+        }
+        return pinned;
+    };
+    return pinnedBy(attacks::bishopAttacks, position.pieces(enemy, PieceType::Bishop) | queens) |
+           pinnedBy(attacks::rookAttacks, position.pieces(enemy, PieceType::Rook) | queens);
+}
+
+/// Copies the legal moves. Only king moves, pinned pieces, en passant and replies to check can
+/// expose the king, so only those are tried on the board.
+void keepLegal(Position& position, const MoveList& pseudoMoves, MoveList& legalMoves) noexcept {
+    const Color us = position.sideToMove();
+    const bool inCheck = isKingInCheck(position, us);
+    const Bitboard needsCheck = pinnedPieces(position, us) | position.pieces(us, PieceType::King);
+    const Square epSquare = position.enPassantSquare();
+    for (const Move move : pseudoMoves) {
+        const bool mayExposeKing = inCheck || testBit(needsCheck, move.from()) ||
+                                   (epSquare != Square::None && move.to() == epSquare);
+        if (!mayExposeKing || isLegalMove(position, move)) {
+            legalMoves.pushBack(move);
+        }
+    }
+}
+
+}  // namespace
+
 void generateLegalMoves(Position& position, MoveList& legalMoves) noexcept {
     legalMoves.clear();
     MoveList pseudoMoves;
     generatePseudoLegalMoves(position, pseudoMoves);
-
-    for (const Move move : pseudoMoves) {
-        if (isLegalMove(position, move)) {
-            legalMoves.pushBack(move);
-        }
-    }
+    keepLegal(position, pseudoMoves, legalMoves);
 }
 
 void generateLegalCaptures(Position& position, MoveList& legalCaptures) noexcept {
     legalCaptures.clear();
     MoveList pseudoCaptures;
     generatePseudoLegalCaptures(position, pseudoCaptures);
-
-    for (const Move move : pseudoCaptures) {
-        if (isLegalMove(position, move)) {
-            legalCaptures.pushBack(move);
-        }
-    }
+    keepLegal(position, pseudoCaptures, legalCaptures);
 }
 
 GameResult evaluateGameState(Position& position) noexcept {

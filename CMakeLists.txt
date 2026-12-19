@@ -8,6 +8,21 @@ option(ROOKSAC_ENABLE_CLANG_TIDY "Run clang-tidy while compiling project targets
 option(ROOKSAC_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer." OFF)
 option(ROOKSAC_WARNINGS_AS_ERRORS "Treat project compiler warnings as errors." ON)
 
+# AVX2, FMA and POPCNT (any x86-64 CPU since about 2013) make network inference and bitboard
+# code several times faster. Turn this off to run on older processors.
+option(ROOKSAC_ENABLE_AVX2 "Build for x86-64-v3 processors." ON)
+include(CheckCXXCompilerFlag)
+if(ROOKSAC_ENABLE_AVX2 AND NOT MSVC AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
+    check_cxx_compiler_flag(-march=x86-64-v3 ROOKSAC_HAS_X86_64_V3)
+    if(ROOKSAC_HAS_X86_64_V3)
+        add_compile_options(-march=x86-64-v3)
+        if(MINGW)
+            # Windows only aligns the stack to 16 bytes, so aligned 32-byte moves can fault.
+            add_compile_options(-Wa,-muse-unaligned-vector-move)
+        endif()
+    endif()
+endif()
+
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 

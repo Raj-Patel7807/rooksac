@@ -326,11 +326,7 @@ Score evaluatePawns(const Position& position, const EvalParameters& params) noex
         const int f = static_cast<int>(fileOf(sq));
         const int r = static_cast<int>(rankOf(sq));
 
-        Bitboard frontSpan = 0;
-        for (int frontRank = r + 1; frontRank < 8; ++frontRank) {
-            frontSpan |= (kRank1 << (static_cast<std::uint32_t>(frontRank) * 8U));
-        }
-
+        const Bitboard frontSpan = r < 7 ? ~Bitboard{0} << (8 * (r + 1)) : 0;
         const Bitboard blockingSpan = frontSpan & (fileMasks[f] | adjacentFileMasks[f]);
         if ((blackPawns & blockingSpan) == 0) {
             score += params.passedPawnByRank[r];
@@ -346,11 +342,7 @@ Score evaluatePawns(const Position& position, const EvalParameters& params) noex
         const int f = static_cast<int>(fileOf(sq));
         const int r = static_cast<int>(rankOf(sq));
 
-        Bitboard frontSpan = 0;
-        for (int frontRank = r - 1; frontRank >= 0; --frontRank) {
-            frontSpan |= (kRank1 << (static_cast<std::uint32_t>(frontRank) * 8U));
-        }
-
+        const Bitboard frontSpan = (Bitboard{1} << (8 * r)) - 1U;
         const Bitboard blockingSpan = frontSpan & (fileMasks[f] | adjacentFileMasks[f]);
         if ((whitePawns & blockingSpan) == 0) {
             score -= params.passedPawnByRank[7 - r];
