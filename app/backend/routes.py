@@ -7,7 +7,7 @@ import chess.pgn
 from fastapi import APIRouter, Header, HTTPException, Response, status
 
 from app.backend.config import settings
-from app.backend.engine_manager import EVAL_MODES, MODEL_MODES, BoundedEnginePool
+from app.backend.engine_manager import EVAL_MODES, MODEL_MODES, BoundedEnginePool, ProgressCallback
 from app.backend.schemas import (
     AnalysisRequest,
     AnalysisResponse,
@@ -88,7 +88,9 @@ ANALYSIS_ERRORS = {
 }
 
 
-async def run_analysis(fen: str, req: AnalysisRequest) -> Tuple[Optional[str], Dict[str, Any]]:
+async def run_analysis(
+    fen: str, req: AnalysisRequest, on_progress: Optional[ProgressCallback] = None
+) -> Tuple[Optional[str], Dict[str, Any]]:
     """Runs a request whose FEN is already validated. Returns (error_kind, result); error_kind is None on success."""
     result = await pool.execute_analysis(
         fen=fen,
@@ -98,6 +100,7 @@ async def run_analysis(fen: str, req: AnalysisRequest) -> Tuple[Optional[str], D
         eval_mode=req.eval_mode,
         neural_weight=req.neural_weight,
         use_policy=req.use_policy,
+        on_progress=on_progress,
     )
     if result.get("queue_full"):
         return "busy", result

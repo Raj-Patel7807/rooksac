@@ -3,7 +3,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +19,9 @@ _INFO_PATTERNS = {
 _SCORE_PATTERN = re.compile(r"\bscore (cp|mate) (-?\d+)")
 _EVALSTATS_PATTERN = re.compile(r"evalstats mode (\w+) value_evals (\d+) policy_evals (\d+)")
 _MODEL_SHAPE_PATTERN = re.compile(r"\((\d+)b (\d+)c (\d+)a\)")
+_VALUE_NETWORK_PATTERN = re.compile(r"\) value network (\d+)$")
+# Receives the result so far each time the engine finishes a depth.
+ProgressCallback = Callable[[Dict[str, Any]], Awaitable[None]]
 # Strong references to background tasks that reap killed engine processes.
 _reapers: Set["asyncio.Task[int]"] = set()
 
@@ -104,6 +107,9 @@ class UciEngineProcess:
                 shape = _MODEL_SHAPE_PATTERN.search(line)
                 if shape:
                     self.model_details = {"blocks": int(shape.group(1)), "channels": int(shape.group(2))}
+                value_network = _VALUE_NETWORK_PATTERN.search(line)
+                if value_network:
+                    self.model_details["value_hidden"] = int(value_network.group(1))
             elif line.startswith("info string model error:"):
                 self.model_error = line.split(":", 1)[1].strip() or "unknown error"
             elif line == "readyok":
@@ -160,6 +166,7 @@ class UciEngineProcess:
         movetime_ms: Optional[int] = None,
         timeout: float = 10.0,
         options: SearchOptions = SearchOptions(),
+        on_progress: Optional[ProgressCallback] = None,
     ) -> Dict[str, Any]:
         """Runs one search. Callers must hold ``lock`` and pass an already validated FEN.
 
@@ -169,12 +176,19 @@ class UciEngineProcess:
         """
         try:
             await self._configure(options)
-            return await self._analyze(fen, depth, movetime_ms, timeout)
+            return await self._analyze(fen, depth, movetime_ms, timeout, on_progress)
         except BaseException:
             self.kill()
             raise
 
-    async def _analyze(self, fen: str, depth: int, movetime_ms: Optional[int], timeout: float) -> Dict[str, Any]:
+    async def _analyze(
+        self,
+        fen: str,
+        depth: int,
+        movetime_ms: Optional[int],
+        timeout: float,
+        on_progress: Optional[ProgressCallback],
+    ) -> Dict[str, Any]:
         await self.send_command("ucinewgame")
         await self.send_command(f"position fen {fen}")
         await self.send_command(f"go depth {depth}" + (f" movetime {movetime_ms}" if movetime_ms else ""))
@@ -220,6 +234,8 @@ class UciEngineProcess:
                     kind, value = score.group(1), int(score.group(2))
                     result["score_cp"] = value if kind == "cp" else None
                     result["score_mate"] = value if kind == "mate" else None
+                if on_progress is not None and result["pv"]:
+                    await on_progress({**result, "best_move": result["pv"][0]})
             elif line.startswith("bestmove"):
                 tokens = line.split()
                 result["best_move"] = tokens[1] if len(tokens) >= 2 else None
@@ -372,6 +388,7 @@ class BoundedEnginePool:
         eval_mode: Optional[str] = None,
         neural_weight: Optional[int] = None,
         use_policy: Optional[bool] = None,
+        on_progress: Optional[ProgressCallback] = None,
     ) -> Dict[str, Any]:
         """Runs one analysis. ``fen`` must already be validated and normalized.
 
@@ -404,7 +421,7 @@ class BoundedEnginePool:
             if options.needs_model and not worker.model_loaded:
                 return {"error": "No neural model is loaded", "model_unavailable": True}
             result = await worker.analyze_position(
-                fen, depth=depth, movetime_ms=movetime_ms, timeout=timeout, options=options
+                fen, depth=depth, movetime_ms=movetime_ms, timeout=timeout, options=options, on_progress=on_progress
             )
             if "error" not in result:
                 result["use_policy"] = options.use_policy

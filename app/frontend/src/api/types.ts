@@ -52,7 +52,7 @@ export interface HealthResponse {
     /** A configured model-based default is running on Classical evaluation. */
     fallback_active: boolean;
     model_error?: string | null;
-    model_details?: { blocks?: number; channels?: number } | null;
+    model_details?: { blocks?: number; channels?: number; value_hidden?: number } | null;
     active_workers: number;
     queue_size: number;
     max_workers: number;

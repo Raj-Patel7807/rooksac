@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from app.backend.config import settings
+from app.backend.engine_manager import ProgressCallback
 from app.backend.routes import ANALYSIS_ERRORS, pool, router as api_router, run_analysis
 from app.backend.schemas import AnalysisRequest, normalize_fen
 
@@ -163,7 +164,8 @@ def create_app() -> FastAPI:
     # Live analysis over WebSocket. Protocol version 1, one job at a time per connection:
     #   client: {"type": "analyze", "id": "...", "fen": "...", "depth": 8, "movetime_ms": null}
     #           {"type": "cancel"} | {"type": "ping"}
-    #   server: {"v": 1, "type": "result", "id": ..., "data": {...}}
+    #   server: {"v": 1, "type": "progress", "id": ..., "data": {...}}  after each finished depth
+    #           {"v": 1, "type": "result", "id": ..., "data": {...}}
     #           {"v": 1, "type": "error", "id": ..., "code": "...", "message": "..."}
     #           {"v": 1, "type": "cancelled", "id": ...} | {"v": 1, "type": "pong"}
     @app.websocket("/api/v1/ws/analysis")
@@ -185,6 +187,15 @@ def create_app() -> FastAPI:
 
         async def send_error(msg_id: Optional[str], code: str, message: str) -> None:
             await send({"type": "error", "id": msg_id, "code": code, "message": message})
+
+        def progress_sender(msg_id: Optional[str]) -> ProgressCallback:
+            async def send_progress(partial: Dict[str, Any]) -> None:
+                try:
+                    await send({"type": "progress", "id": msg_id, "data": partial})
+                except (RuntimeError, WebSocketDisconnect):
+                    pass  # the client left; the receive loop notices and cancels this job
+
+            return send_progress
 
         try:
             while True:
@@ -240,7 +251,7 @@ def create_app() -> FastAPI:
                         await send_error(msg_id, "invalid_request", "Invalid analysis request or FEN.")
                         continue
                     job_id = msg_id
-                    job = asyncio.create_task(run_analysis(fen, req))
+                    job = asyncio.create_task(run_analysis(fen, req, progress_sender(msg_id)))
                 else:
                     await send_error(msg_id, "invalid_request", "Unknown message type.")
         except WebSocketDisconnect:

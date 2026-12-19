@@ -54,7 +54,6 @@ class Settings(BaseSettings):
 
     # Quotas and Limits
     MAX_PGN_FILE_SIZE_BYTES: int = 2 * 1024 * 1024  # 2MB
-    MAX_ANALYSIS_DEPTH: int = 32
     MAX_REQUESTS_PER_MINUTE: int = Field(default=120, ge=1)
 
     # Comma-separated lists. NoDecode stops pydantic-settings from parsing these

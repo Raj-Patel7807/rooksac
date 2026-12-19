@@ -329,6 +329,14 @@ class TestApiRuntime(unittest.TestCase):
             ws.send_json({"type": "bogus"})
             self.assertEqual(ws.receive_json()["code"], "invalid_request")
 
+    @staticmethod
+    def next_result(ws):
+        """The next event that is not progress, with the progress events before it."""
+        progress = []
+        while (event := ws.receive_json())["type"] == "progress":
+            progress.append(event)
+        return progress, event
+
     @needs_engine
     def test_websocket_analysis_with_real_engine(self):
         pool = BoundedEnginePool(ENGINE, max_workers=1, max_queue_size=2, hash_mb=8)
@@ -336,19 +344,21 @@ class TestApiRuntime(unittest.TestCase):
         with patch("app.backend.routes.pool", pool), TestClient(main.app) as client:
             with client.websocket_connect("/api/v1/ws/analysis") as ws:
                 ws.send_json({"type": "analyze", "id": "m1", "fen": MATE_IN_ONE, "depth": 3})
-                event = ws.receive_json()
+                progress, event = self.next_result(ws)
                 self.assertEqual((event["type"], event["id"]), ("result", "m1"))
+                self.assertTrue(progress)
+                self.assertTrue(all(p["id"] == "m1" and p["data"]["best_move"] for p in progress))
                 self.assertEqual(event["data"]["best_move"], "a1a8")
                 self.assertEqual(event["data"]["score_mate"], 1)
 
                 # Cancel a long job, then reuse the connection and the worker.
                 ws.send_json({"type": "analyze", "id": "long", "fen": START, "depth": 32})
                 ws.send_json({"type": "analyze", "id": "dup", "fen": START, "depth": 2})
-                self.assertEqual(ws.receive_json()["code"], "busy")
+                self.assertEqual(self.next_result(ws)[1]["code"], "busy")
                 ws.send_json({"type": "cancel"})
-                self.assertEqual(ws.receive_json(), {"v": 1, "type": "cancelled", "id": "long"})
+                self.assertEqual(self.next_result(ws)[1], {"v": 1, "type": "cancelled", "id": "long"})
                 ws.send_json({"type": "analyze", "id": "m2", "fen": MATE_IN_ONE, "depth": 3})
-                event = ws.receive_json()
+                _, event = self.next_result(ws)
                 self.assertEqual((event["id"], event["data"]["best_move"]), ("m2", "a1a8"))
 
             # Disconnecting mid-search must stop the engine work.
@@ -360,6 +370,7 @@ class TestApiRuntime(unittest.TestCase):
                 time.sleep(0.05)
             self.assertEqual(pool.active_count, 0)
             client.portal.call(pool.shutdown)
+
 
 if __name__ == "__main__":
     unittest.main()

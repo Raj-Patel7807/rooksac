@@ -106,7 +106,7 @@ Each connection runs at most one job at a time. Messages are JSON objects of at 
 
 | Client message | Server reply |
 | --- | --- |
-| `{"type": "analyze", "id": "a1", "fen": "...", "depth": 8, "movetime_ms": null, "eval_mode": "Classical"}` (same optional fields as REST) | `{"v": 1, "type": "result", "id": "a1", "data": {...analysis fields...}}` |
+| `{"type": "analyze", "id": "a1", "fen": "...", "depth": 8, "movetime_ms": null, "eval_mode": "Classical"}` (same optional fields as REST) | `{"v": 1, "type": "progress", "id": "a1", "data": {...}}` after each finished depth, then `{"v": 1, "type": "result", "id": "a1", "data": {...analysis fields...}}` |
 | `{"type": "cancel"}` | `{"v": 1, "type": "cancelled", "id": "a1"}` |
 | `{"type": "ping"}` | `{"v": 1, "type": "pong"}` |
 

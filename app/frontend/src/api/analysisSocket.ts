@@ -12,11 +12,14 @@ export type ConnectionState = "connecting" | "open" | "reconnecting" | "offline"
 
 export interface AnalysisSocketHandlers {
     onState: (state: ConnectionState) => void;
+    /** The result so far, after each depth the engine finishes. */
+    onProgress: (partial: AnalysisResponse) => void;
     onResult: (result: AnalysisResponse) => void;
     onError: (message: string) => void;
 }
 
 type ServerEvent =
+    | { v: 1; type: "progress"; id: string | null; data: AnalysisResponse }
     | { v: 1; type: "result"; id: string | null; data: AnalysisResponse }
     | { v: 1; type: "error"; id: string | null; code: string; message: string }
     | { v: 1; type: "cancelled"; id: string | null }
@@ -125,7 +128,9 @@ export class AnalysisSocket {
             return;
         }
         if (event.v !== 1) return;
-        if (event.type === "result") {
+        if (event.type === "progress") {
+            if (this.current && event.id === this.current.id) this.handlers.onProgress(event.data);
+        } else if (event.type === "result") {
             if (!this.current || event.id !== this.current.id) return; // stale
             this.running = false;
             this.current = null;

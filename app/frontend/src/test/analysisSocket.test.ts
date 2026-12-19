@@ -31,6 +31,7 @@ class FakeSocket {
 
 describe("AnalysisSocket", () => {
     let states: ConnectionState[];
+    let progress: unknown[];
     let results: unknown[];
     let errors: string[];
     let socket: AnalysisSocket;
@@ -40,11 +41,12 @@ describe("AnalysisSocket", () => {
         vi.stubGlobal("WebSocket", { OPEN: 1 });
         FakeSocket.instances = [];
         states = [];
+        progress = [];
         results = [];
         errors = [];
         socket = new AnalysisSocket(
             "ws://test",
-            { onState: (s) => states.push(s), onResult: (r) => results.push(r), onError: (m) => errors.push(m) },
+            { onState: (s) => states.push(s), onProgress: (r) => progress.push(r), onResult: (r) => results.push(r), onError: (m) => errors.push(m) },
             () => new FakeSocket() as unknown as WebSocket,
         );
     });
@@ -64,6 +66,17 @@ describe("AnalysisSocket", () => {
         ws.receive({ type: "result", id: "1", data: { fen: "A", best_move: "e2e4" } });
         expect(results).toEqual([{ fen: "A", best_move: "e2e4" }]);
         expect(states).toEqual(["connecting", "open"]);
+    });
+
+    it("reports progress for the current request only", () => {
+        socket.connect();
+        const ws = FakeSocket.instances[0];
+        ws.open();
+        socket.analyze({ fen: "A" });
+        ws.receive({ type: "progress", id: "1", data: { fen: "A", depth: 1 } });
+        socket.analyze({ fen: "B" });
+        ws.receive({ type: "progress", id: "1", data: { fen: "A", depth: 2 } });
+        expect(progress).toEqual([{ fen: "A", depth: 1 }]);
     });
 
     it("cancels a running job when replaced and drops its late result", () => {

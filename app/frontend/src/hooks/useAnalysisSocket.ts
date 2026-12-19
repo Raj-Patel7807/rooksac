@@ -15,6 +15,7 @@ export function useAnalysisSocket() {
     useEffect(() => {
         const socket = new AnalysisSocket(getAnalysisSocketUrl(), {
             onState: setConnection,
+            onProgress: setResult,
             onResult: (r) => {
                 setRunning(false);
                 setResult(r);
